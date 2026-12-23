@@ -209,6 +209,8 @@ class DeviceSession {
     required this.lastUsedAt,
     required this.current,
     this.ip,
+    this.userAgent,
+    this.expiresAt,
   });
 
   final String id;
@@ -217,14 +219,18 @@ class DeviceSession {
   final DateTime? lastUsedAt;
   final bool current;
   final String? ip;
+  final String? userAgent;
+  final DateTime? expiresAt;
 
   factory DeviceSession.fromJson(Map<String, dynamic> json) => DeviceSession(
     id: '${json['id']}',
     device: '${json['device'] ?? 'Device'}',
-    signedInAt: DateTime.tryParse('${json['signedInAt']}'),
-    lastUsedAt: DateTime.tryParse('${json['lastUsedAt']}'),
+    signedInAt: DateTime.tryParse('${json['signedInAt'] ?? ''}'),
+    lastUsedAt: DateTime.tryParse('${json['lastUsedAt'] ?? ''}'),
     current: json['current'] == true,
     ip: json['ip'] as String?,
+    userAgent: json['userAgent'] as String?,
+    expiresAt: DateTime.tryParse('${json['expiresAt'] ?? ''}'),
   );
 }
 
@@ -554,7 +560,11 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<List<DeviceSession>> loadSessions() async {
     final raw = await api.get('auth/sessions');
-    final rows = raw is List ? raw : const [];
+    final rows = raw is List
+        ? raw
+        : raw is Map && raw['data'] is List
+        ? raw['data'] as List
+        : const [];
     return rows
         .whereType<Map>()
         .map((r) => DeviceSession.fromJson(Map<String, dynamic>.from(r)))
