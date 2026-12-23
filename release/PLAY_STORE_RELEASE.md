@@ -19,8 +19,8 @@
 
 | Artifact | Path | SHA-256 |
 |---|---|---|
-| Signed universal APK | `mobile/build/app/outputs/flutter-apk/app-release.apk` | `1a20f18eea2f1444c61a6f348b221e805dca56396e9f34575dc522e7bbc0d7fe` |
-| Signed Play Store AAB | `mobile/build/app/outputs/bundle/release/app-release.aab` | `f7b5cd0d540aed63f64c677515ed497b47fe42f8f12177ae4fe69683491e3910` |
+| Signed universal APK | `mobile/build/app/outputs/flutter-apk/app-release.apk` | `56b839bf488114526194c825e1cdc0989d46a18f3372777b4aa8f21e35c6c342` |
+| Signed Play Store AAB | `mobile/build/app/outputs/bundle/release/app-release.aab` | `a63cc9416d273abb20cd0ad93d0dfe1c547c471f4290e0f09020e14ae0eed912` |
 | Play Store icon, 512 × 512 | `mobile/assets/branding/play-store-icon-512.png` | `bc76e4419305a6631f8f2f30a0307c65b717519b56d5bfec54b1c92730b78302` |
 
 The APK is suitable for direct installation and testing. The AAB is the artifact to upload to Google Play Console.

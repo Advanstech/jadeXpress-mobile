@@ -826,9 +826,8 @@ class _SupplierDetailSheetState extends State<SupplierDetailSheet> {
         else if (_products.isEmpty)
           const EmptyHint('No products are linked to this supplier yet.')
         else ...[
-          for (final product in _productsExpanded
-              ? _products
-              : _products.take(12))
+          for (final product
+              in _productsExpanded ? _products : _products.take(12))
             _SupplierProductTile(
               product: product,
               onTap: () => _openProduct(product),
@@ -1407,10 +1406,7 @@ class _StaffDetailSheetState extends State<StaffDetailSheet> {
               : 'Not set',
         ),
         const SectionLabel('PERFORMANCE'),
-        _SalesCountTile(
-          total: _salesTotal,
-          onTap: _openSalesHistory,
-        ),
+        _SalesCountTile(total: _salesTotal, onTap: _openSalesHistory),
         const SectionLabel('RECENT ACTIVITY'),
         if (_loading)
           const Padding(
@@ -1601,9 +1597,7 @@ String activitySummary(Json act) {
     facts.add('updated: ${changed.take(3).join(', ')}');
   }
   final status = '${data['status'] ?? ''}'.trim();
-  if (status.isNotEmpty &&
-      facts.length < 3 &&
-      status != 'completed') {
+  if (status.isNotEmpty && facts.length < 3 && status != 'completed') {
     facts.add(status.replaceAll('_', ' '));
   }
 
@@ -1800,7 +1794,9 @@ class _ActivityLoadMore extends StatelessWidget {
                 )
               : const Icon(Icons.expand_more_rounded, size: 18),
           label: Text(
-            loading ? 'Loading…' : (error != null ? 'Retry' : 'Load older activity'),
+            loading
+                ? 'Loading…'
+                : (error != null ? 'Retry' : 'Load older activity'),
           ),
         ),
       ),
@@ -1840,10 +1836,7 @@ String _activityFieldValue(String key, dynamic value) {
 /// Human label for a payload key: `totalPesewas` → `Total pesewas`.
 String _activityFieldLabel(String key) {
   final spaced = key
-      .replaceAllMapped(
-        RegExp(r'([a-z0-9])([A-Z])'),
-        (m) => '${m[1]} ${m[2]}',
-      )
+      .replaceAllMapped(RegExp(r'([a-z0-9])([A-Z])'), (m) => '${m[1]} ${m[2]}')
       .replaceAll('_', ' ')
       .trim();
   if (spaced.isEmpty) return key;
@@ -1851,7 +1844,8 @@ String _activityFieldLabel(String key) {
 }
 
 Map<String, dynamic> _activityData(Json act, String key) {
-  final raw = act[key] ?? act[{'newData': 'new_data', 'oldData': 'old_data'}[key]];
+  final raw =
+      act[key] ?? act[{'newData': 'new_data', 'oldData': 'old_data'}[key]];
   return raw is Map ? Map<String, dynamic>.from(raw) : const {};
 }
 
@@ -1861,11 +1855,9 @@ class _ActivityDetailSheet extends StatelessWidget {
   final Json act;
   final String staffName;
 
-  String get _action =>
-      '${act['action'] ?? act['type'] ?? 'activity'}';
+  String get _action => '${act['action'] ?? act['type'] ?? 'activity'}';
 
-  String get _entityType =>
-      '${act['entityType'] ?? act['entity_type'] ?? ''}';
+  String get _entityType => '${act['entityType'] ?? act['entity_type'] ?? ''}';
 
   String? get _entityId {
     final v = pickString(act, const ['entityId', 'entity_id']);
@@ -1880,6 +1872,10 @@ class _ActivityDetailSheet extends StatelessWidget {
   ];
 
   Future<void> _share(BuildContext context) async {
+    final box = context.findRenderObject() as RenderBox?;
+    final origin = box == null || !box.hasSize
+        ? null
+        : box.localToGlobal(Offset.zero) & box.size;
     final lines = <String>[
       'JadeXpress — staff activity',
       '${staffName.isEmpty ? 'Team member' : staffName} · ${activityActionLabel(_action)}',
@@ -1887,15 +1883,19 @@ class _ActivityDetailSheet extends StatelessWidget {
       dateTimeLabel(act['createdAt'] ?? act['created_at']),
       if (_entityType.isNotEmpty)
         'Record: ${_entityType.replaceAll('_', ' ')}${_entityId == null ? '' : ' · $_entityId'}',
-      ..._fields(_activityData(act, 'newData')).take(8).map(
-        (e) => '• ${_activityFieldLabel(e.key)}: ${_activityFieldValue(e.key, e.value)}',
-      ),
+      ..._fields(_activityData(act, 'newData'))
+          .take(8)
+          .map(
+            (e) =>
+                '• ${_activityFieldLabel(e.key)}: ${_activityFieldValue(e.key, e.value)}',
+          ),
     ];
     try {
       await SharePlus.instance.share(
         ShareParams(
           text: lines.join('\n'),
           title: 'Staff activity — ${activityActionLabel(_action)}',
+          sharePositionOrigin: origin,
         ),
       );
     } catch (_) {
@@ -1921,10 +1921,12 @@ class _ActivityDetailSheet extends StatelessWidget {
       eyebrow: 'ACTIVITY',
       title: activityActionLabel(_action),
       icon: Icons.history_rounded,
-      trailing: IconButton(
-        tooltip: 'Share this activity',
-        onPressed: () => _share(context),
-        icon: const Icon(Icons.share_outlined),
+      trailing: Builder(
+        builder: (buttonContext) => IconButton(
+          tooltip: 'Share this activity',
+          onPressed: () => _share(buttonContext),
+          icon: const Icon(Icons.share_outlined),
+        ),
       ),
       children: [
         DetailRow(
@@ -1940,9 +1942,9 @@ class _ActivityDetailSheet extends StatelessWidget {
             label: 'Record type',
             value: _entityType.replaceAll('_', ' '),
           ),
-        if (_entityId != null)
-          DetailRow(label: 'Record ID', value: _entityId!),
-        if (ip != null && ip.isNotEmpty) DetailRow(label: 'IP address', value: ip),
+        if (_entityId != null) DetailRow(label: 'Record ID', value: _entityId!),
+        if (ip != null && ip.isNotEmpty)
+          DetailRow(label: 'IP address', value: ip),
         if (agent != null && agent.isNotEmpty)
           DetailRow(label: 'Device', value: agent),
         if (activitySummary(act).isNotEmpty) ...[
