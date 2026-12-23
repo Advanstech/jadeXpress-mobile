@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/api_client.dart';
 import '../../core/format.dart';
@@ -11,6 +12,7 @@ import 'purchase_order_forms.dart';
 import 'purchase_order_sheet.dart';
 import 'purchasing_rules.dart';
 import 'sheet_kit.dart';
+import 'staff_sales_sheet.dart';
 
 // DetailRow, SectionLabel, HeroStat and SheetScaffold live in sheet_kit so the
 // purchasing sheets share the exact same chrome.
@@ -1262,11 +1264,50 @@ class _StaffDetailSheetState extends State<StaffDetailSheet> {
   bool _loadingMore = false;
   bool _hasMore = false;
   String? _activityError;
+  int? _salesTotal;
 
   @override
   void initState() {
     super.initState();
     _load(reset: true);
+    _loadSalesCount();
+  }
+
+  /// Receipt count for the performance tile — one cheap `limit=1` probe reads
+  /// the pagination total without pulling any rows. Fails soft: the tile just
+  /// shows a dash rather than blocking the activity feed.
+  Future<void> _loadSalesCount() async {
+    final id = widget.row['id'];
+    if (id == null) return;
+    try {
+      final raw = await widget.session.api.get(
+        'sales',
+        query: {'page': 1, 'limit': 1, 'cashierId': '$id'},
+      );
+      if (!mounted || raw is! Map || raw['meta'] is! Map) return;
+      final total = (raw['meta'] as Map)['total'];
+      if (total is num) setState(() => _salesTotal = total.toInt());
+    } catch (_) {
+      // Performance figure is best-effort.
+    }
+  }
+
+  Future<void> _openSalesHistory() async {
+    final id = widget.row['id'];
+    if (id == null) return;
+    final name =
+        '${widget.row['firstName'] ?? ''} ${widget.row['lastName'] ?? ''}'
+            .trim();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => StaffSalesSheet(
+        session: widget.session,
+        staffId: '$id',
+        staffName: name,
+      ),
+    );
   }
 
   Future<void> _load({required bool reset}) async {
@@ -1365,6 +1406,11 @@ class _StaffDetailSheetState extends State<StaffDetailSheet> {
               ? '${row['pinLength']} digits set'
               : 'Not set',
         ),
+        const SectionLabel('PERFORMANCE'),
+        _SalesCountTile(
+          total: _salesTotal,
+          onTap: _openSalesHistory,
+        ),
         const SectionLabel('RECENT ACTIVITY'),
         if (_loading)
           const Padding(
@@ -1391,7 +1437,8 @@ class _StaffDetailSheetState extends State<StaffDetailSheet> {
             ),
           )
         else ...[
-          for (final act in _activities) _ActivityTile(act: act),
+          for (final act in _activities)
+            _ActivityTile(act: act, staffName: name),
           if (_hasMore || _loadingMore || _activityError != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -1405,6 +1452,71 @@ class _StaffDetailSheetState extends State<StaffDetailSheet> {
         ],
         sheetActions(context, onEdit: widget.onEdit, onDelete: widget.onDelete),
       ],
+    );
+  }
+}
+
+/// Tappable receipt count on the staff sheet — the owner's fastest answer to
+/// "how much has this person actually sold", drilling into that member's own
+/// ledger rather than the whole branch's.
+class _SalesCountTile extends StatelessWidget {
+  const _SalesCountTile({required this.total, required this.onTap});
+
+  final int? total;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.jadeColors;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: colors.surfaceAlt,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                JadeIconBox(Icons.point_of_sale_outlined, size: 38),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        total == null ? '—' : '$total',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 20,
+                          color: colors.primaryStrong,
+                          fontFeatures: JadeTheme.tabularFigures,
+                        ),
+                      ),
+                      Text(
+                        'receipt${total == 1 ? '' : 's'} served',
+                        style: TextStyle(color: colors.muted, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                Text(
+                  'View history',
+                  style: TextStyle(
+                    color: colors.primary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(Icons.chevron_right, size: 18, color: colors.muted),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1428,6 +1540,18 @@ String activitySummary(Json act) {
   if (action == 'clock_out' || action == 'CLOCK_OUT') {
     return 'Clocked out';
   }
+  if (action == 'LOGIN') {
+    final method = '${data['method'] ?? ''}'.trim();
+    if (method.isEmpty) return 'Signed in';
+    return 'Signed in with ${method == 'pin' ? 'PIN' : method}';
+  }
+  if (action == 'BRANCH_SWITCH') {
+    final from = '${data['fromStoreName'] ?? ''}'.trim();
+    final to = '${data['toStoreName'] ?? ''}'.trim();
+    if (from.isNotEmpty && to.isNotEmpty) return 'Branch: $from → $to';
+    if (to.isNotEmpty) return 'Switched to $to';
+    return 'Switched branch';
+  }
 
   final facts = <String>[];
 
@@ -1439,6 +1563,7 @@ String activitySummary(Json act) {
     'unitPricePesewas',
     'lineTotalPesewas',
     'costPesewas',
+    'openingFloatPesewas',
   ]) {
     final v = _pesewas(data[key]);
     if (v.isNotEmpty) {
@@ -1453,6 +1578,7 @@ String activitySummary(Json act) {
     'invoiceNumber',
     'reference',
     'reason',
+    'sku',
   ]) {
     final v = '${data[key] ?? ''}'.trim();
     if (v.isNotEmpty) {
@@ -1469,6 +1595,18 @@ String activitySummary(Json act) {
   final qty = data['quantity'] ?? data['quantityOnHand'];
   if (qty is num && facts.length < 2) facts.add('${qty.toInt()} units');
 
+  // What changed on an update, and where a record ended up.
+  final changed = data['changed'];
+  if (changed is List && changed.isNotEmpty && facts.length < 3) {
+    facts.add('updated: ${changed.take(3).join(', ')}');
+  }
+  final status = '${data['status'] ?? ''}'.trim();
+  if (status.isNotEmpty &&
+      facts.length < 3 &&
+      status != 'completed') {
+    facts.add(status.replaceAll('_', ' '));
+  }
+
   if (facts.isEmpty) {
     // Fall back to entity context so the row still says something real.
     if (entity.isNotEmpty) return '${entity.replaceAll('_', ' ')} event';
@@ -1477,7 +1615,16 @@ String activitySummary(Json act) {
   return facts.join(' · ');
 }
 
+/// Display label for an audit action — "SALE_COMPLETED" reads "Sale
+/// completed". Shared by the activity tile and its detail sheet.
+String activityActionLabel(String action) {
+  final words = action.replaceAll('_', ' ').trim().toLowerCase();
+  if (words.isEmpty) return 'Activity';
+  return words[0].toUpperCase() + words.substring(1);
+}
+
 String _pesewas(dynamic v) {
+  if (v == null) return '';
   if (v is num) {
     final cedis = v / 100;
     final whole = cedis.truncate();
@@ -1491,100 +1638,127 @@ String _pesewas(dynamic v) {
 }
 
 class _ActivityTile extends StatelessWidget {
-  const _ActivityTile({required this.act});
+  const _ActivityTile({required this.act, required this.staffName});
   final Json act;
+  final String staffName;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.jadeColors;
-    final action = '${act['action'] ?? act['type'] ?? 'activity'}'
-        .replaceAll('_', ' ')
-        .toLowerCase();
+    final action = activityActionLabel(
+      '${act['action'] ?? act['type'] ?? 'activity'}',
+    );
     final entityType = '${act['entityType'] ?? act['entity_type'] ?? ''}';
     final summary = activitySummary(act);
     final isAlert =
-        action.contains('void') ||
-        action.contains('reject') ||
-        action.contains('delete');
+        action.toLowerCase().contains('void') ||
+        action.toLowerCase().contains('reject') ||
+        action.toLowerCase().contains('delete');
     final accent = isAlert ? colors.danger : colors.primary;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      decoration: BoxDecoration(
+      child: Material(
         color: colors.surfaceAlt,
         borderRadius: BorderRadius.circular(14),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
+        child: InkWell(
+          onTap: () => _openDetail(context),
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      action,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 14,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            action,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                            ),
+                          ),
+                          if (summary.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              summary,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.muted,
+                                fontSize: 12.5,
+                                height: 1.35,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                    if (summary.isNotEmpty) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        summary,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: colors.muted,
-                          fontSize: 12.5,
-                          height: 1.35,
+                    const SizedBox(width: 10),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          dateTimeLabel(act['createdAt'] ?? act['created_at']),
+                          style: TextStyle(
+                            color: colors.muted,
+                            fontSize: 11.5,
+                            fontFeatures: JadeTheme.tabularFigures,
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 4),
+                        Icon(
+                          Icons.chevron_right,
+                          size: 16,
+                          color: colors.muted,
+                        ),
+                      ],
+                    ),
                   ],
                 ),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                dateTimeLabel(act['createdAt'] ?? act['created_at']),
-                style: TextStyle(
-                  color: colors.muted,
-                  fontSize: 11.5,
-                  fontFeatures: JadeTheme.tabularFigures,
-                ),
-              ),
-            ],
-          ),
-          if (entityType.isNotEmpty) ...[
-            const SizedBox(height: 7),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 3,
-                ),
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(99),
-                ),
-                child: Text(
-                  entityType.replaceAll('_', ' '),
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: accent,
+                if (entityType.isNotEmpty) ...[
+                  const SizedBox(height: 7),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        entityType.replaceAll('_', ' '),
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: accent,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ),
+                ],
+              ],
             ),
-          ],
-        ],
+          ),
+        ),
       ),
+    );
+  }
+
+  Future<void> _openDetail(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _ActivityDetailSheet(act: act, staffName: staffName),
     );
   }
 }
@@ -1630,6 +1804,173 @@ class _ActivityLoadMore extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Activity detail — the drill-down behind an activity tile
+// ---------------------------------------------------------------------------
+
+/// Keys whose values must never be rendered or shared — audit payloads should
+/// not carry secrets, but a defence-in-depth filter costs nothing.
+final _sensitiveKey = RegExp(
+  r'pass|secret|token|hash|otp|credential|authorization',
+  caseSensitive: false,
+);
+
+/// Renders one audit payload value for a human reader: pesewas keys become
+/// cedi, bools become Yes/No, nested structures become compact JSON.
+String _activityFieldValue(String key, dynamic value) {
+  if (value == null) return '—';
+  if (value is bool) return value ? 'Yes' : 'No';
+  if (value is num) {
+    return key.toLowerCase().contains('pesewas')
+        ? money(value)
+        : value.toString();
+  }
+  if (value is Map || value is List) {
+    final encoded = value.toString();
+    return encoded.length > 120 ? '${encoded.substring(0, 117)}…' : encoded;
+  }
+  final s = '$value'.trim();
+  return s.isEmpty ? '—' : s;
+}
+
+/// Human label for a payload key: `totalPesewas` → `Total pesewas`.
+String _activityFieldLabel(String key) {
+  final spaced = key
+      .replaceAllMapped(
+        RegExp(r'([a-z0-9])([A-Z])'),
+        (m) => '${m[1]} ${m[2]}',
+      )
+      .replaceAll('_', ' ')
+      .trim();
+  if (spaced.isEmpty) return key;
+  return spaced[0].toUpperCase() + spaced.substring(1);
+}
+
+Map<String, dynamic> _activityData(Json act, String key) {
+  final raw = act[key] ?? act[{'newData': 'new_data', 'oldData': 'old_data'}[key]];
+  return raw is Map ? Map<String, dynamic>.from(raw) : const {};
+}
+
+class _ActivityDetailSheet extends StatelessWidget {
+  const _ActivityDetailSheet({required this.act, required this.staffName});
+
+  final Json act;
+  final String staffName;
+
+  String get _action =>
+      '${act['action'] ?? act['type'] ?? 'activity'}';
+
+  String get _entityType =>
+      '${act['entityType'] ?? act['entity_type'] ?? ''}';
+
+  String? get _entityId {
+    final v = pickString(act, const ['entityId', 'entity_id']);
+    return (v == null || v.isEmpty) ? null : v;
+  }
+
+  /// Payload rows worth showing, secrets filtered, empties dropped.
+  List<MapEntry<String, dynamic>> _fields(Map<String, dynamic> data) => [
+    for (final e in data.entries)
+      if (!_sensitiveKey.hasMatch(e.key) && e.value != null)
+        MapEntry(e.key, e.value),
+  ];
+
+  Future<void> _share(BuildContext context) async {
+    final lines = <String>[
+      'JadeXpress — staff activity',
+      '${staffName.isEmpty ? 'Team member' : staffName} · ${activityActionLabel(_action)}',
+      if (activitySummary(act).isNotEmpty) activitySummary(act),
+      dateTimeLabel(act['createdAt'] ?? act['created_at']),
+      if (_entityType.isNotEmpty)
+        'Record: ${_entityType.replaceAll('_', ' ')}${_entityId == null ? '' : ' · $_entityId'}',
+      ..._fields(_activityData(act, 'newData')).take(8).map(
+        (e) => '• ${_activityFieldLabel(e.key)}: ${_activityFieldValue(e.key, e.value)}',
+      ),
+    ];
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: lines.join('\n'),
+          title: 'Staff activity — ${activityActionLabel(_action)}',
+        ),
+      );
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the share sheet.')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.jadeColors;
+    final newData = _activityData(act, 'newData');
+    final oldData = _activityData(act, 'oldData');
+    final newFields = _fields(newData);
+    final oldFields = _fields(oldData);
+    final ip = pickString(act, const ['ipAddress', 'ip_address']);
+    final agent = pickString(act, const ['userAgent', 'user_agent']);
+
+    return SheetScaffold(
+      eyebrow: 'ACTIVITY',
+      title: activityActionLabel(_action),
+      icon: Icons.history_rounded,
+      trailing: IconButton(
+        tooltip: 'Share this activity',
+        onPressed: () => _share(context),
+        icon: const Icon(Icons.share_outlined),
+      ),
+      children: [
+        DetailRow(
+          label: 'Team member',
+          value: staffName.isEmpty ? '—' : staffName,
+        ),
+        DetailRow(
+          label: 'When',
+          value: dateTimeLabel(act['createdAt'] ?? act['created_at']),
+        ),
+        if (_entityType.isNotEmpty)
+          DetailRow(
+            label: 'Record type',
+            value: _entityType.replaceAll('_', ' '),
+          ),
+        if (_entityId != null)
+          DetailRow(label: 'Record ID', value: _entityId!),
+        if (ip != null && ip.isNotEmpty) DetailRow(label: 'IP address', value: ip),
+        if (agent != null && agent.isNotEmpty)
+          DetailRow(label: 'Device', value: agent),
+        if (activitySummary(act).isNotEmpty) ...[
+          const SectionLabel('SUMMARY'),
+          Text(
+            activitySummary(act),
+            style: TextStyle(color: colors.muted, fontSize: 13, height: 1.5),
+          ),
+        ],
+        if (newFields.isNotEmpty) ...[
+          const SectionLabel('DETAILS'),
+          for (final e in newFields)
+            DetailRow(
+              label: _activityFieldLabel(e.key),
+              value: _activityFieldValue(e.key, e.value),
+            ),
+        ],
+        if (oldFields.isNotEmpty) ...[
+          const SectionLabel('PREVIOUS VALUES'),
+          for (final e in oldFields)
+            DetailRow(
+              label: _activityFieldLabel(e.key),
+              value: _activityFieldValue(e.key, e.value),
+            ),
+        ],
+        if (newFields.isEmpty && oldFields.isEmpty)
+          const EmptyHint('This event carries no extra detail.'),
+      ],
     );
   }
 }

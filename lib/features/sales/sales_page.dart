@@ -683,6 +683,25 @@ Future<void> openSaleReceipt(
   );
 }
 
+/// Opens the receipt sheet for a sale payload the caller already fetched —
+/// used by drill-downs (e.g. one staff member's sales history) that have the
+/// list row in hand rather than just an id.
+Future<void> openSaleDetailSheet(
+  BuildContext context,
+  SessionController session,
+  Map<String, dynamic> sale,
+) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => _SaleDetailSheet(
+      row: _SaleRow.fromJson(sale),
+      session: session,
+    ),
+  );
+}
+
 class _SaleDetailSheet extends StatefulWidget {
   const _SaleDetailSheet({required this.row, required this.session});
   final _SaleRow row;
