@@ -101,11 +101,13 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('global admins never sit on the shared picker', (tester) async {
+  testWidgets('only the owner sits on the front picker; workers stay hidden', (
+    tester,
+  ) async {
     await _pump(tester);
 
     expect(find.text('Hannah Aseidu'), findsOneWidget);
-    expect(find.text('SIISI ADDO'), findsOneWidget);
+    expect(find.text('SIISI ADDO'), findsNothing);
     expect(find.text('Hanson Peprah'), findsNothing);
     expect(find.text('Root Account'), findsNothing);
     expect(find.text('Name not listed? Access here'), findsOneWidget);

@@ -87,10 +87,9 @@ class _LoginPageState extends State<LoginPage> {
         _roster = rows
             .whereType<Map>()
             .map((r) => _RosterEntry.fromJson(Map<String, dynamic>.from(r)))
-            // Same rule as the web POS picker: global admins (super_admin /
-            // root) never sit on the shared till screen. They come in through
-            // the quiet access link below the roster.
-            .where((e) => e.role != 'super_admin' && e.role != 'root')
+            // Only the business owner sits on the front picker; all other
+            // staff and global admins sign in quietly via "Name not listed?".
+            .where((e) => e.role.toLowerCase() == 'owner')
             .toList();
       });
     } catch (_) {
@@ -772,10 +771,10 @@ class _RosterRowState extends State<_RosterRow>
         end: 0.97,
       ).animate(CurvedAnimation(parent: _press, curve: Curves.easeOut)),
       child: Material(
-        color: Colors.white.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(18),
+        color: Colors.white.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(22),
         child: InkWell(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(22),
           splashColor: Colors.white.withValues(alpha: 0.08),
           highlightColor: Colors.white.withValues(alpha: 0.05),
           onTap: () {
@@ -787,20 +786,33 @@ class _RosterRowState extends State<_RosterRow>
             widget.onTap();
           },
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: JadeTheme.gold.withValues(alpha: 0.42),
+                width: 1.4,
+              ),
             ),
             child: Row(
               children: [
-                InitialsAvatar(
-                  firstName: widget.entry.firstName,
-                  lastName: widget.entry.lastName,
-                  radius: 23,
-                  onDark: true,
+                Container(
+                  padding: const EdgeInsets.all(2.5),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: JadeTheme.gold.withValues(alpha: 0.55),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: InitialsAvatar(
+                    firstName: widget.entry.firstName,
+                    lastName: widget.entry.lastName,
+                    radius: 28,
+                    onDark: true,
+                  ),
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 16),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -812,16 +824,18 @@ class _RosterRowState extends State<_RosterRow>
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 17.5,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 20.5,
+                          letterSpacing: -0.2,
                         ),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 4),
                       Text(
                         widget.entry.roleLabel,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.7),
-                          fontSize: 14,
+                        style: const TextStyle(
+                          color: JadeTheme.goldSoft,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ],
@@ -829,7 +843,8 @@ class _RosterRowState extends State<_RosterRow>
                 ),
                 Icon(
                   Icons.chevron_right_rounded,
-                  color: Colors.white.withValues(alpha: 0.55),
+                  size: 26,
+                  color: JadeTheme.goldSoft.withValues(alpha: 0.85),
                 ),
               ],
             ),
