@@ -8,6 +8,7 @@ import '../../core/session.dart';
 import '../../core/theme.dart';
 import '../../core/ui.dart';
 import '../../core/visuals.dart';
+import '../management/detail_sheets.dart';
 import 'report_data.dart';
 import 'report_export.dart';
 import 'report_widgets.dart';
@@ -95,6 +96,9 @@ class _InventoryReportPageState extends State<InventoryReportPage> {
   List<Map<String, dynamic>> _movementRows = const [];
   List<Map<String, dynamic>> _expiryRows = const [];
   List<Map<String, dynamic>> _branchRows = const [];
+  bool _showAllExpiry = false;
+  bool _showAllDays = false;
+  bool _showAllProducts = false;
 
   @override
   void initState() {
@@ -297,6 +301,44 @@ class _InventoryReportPageState extends State<InventoryReportPage> {
       labels.add(_actionLabels[key] ?? key.replaceAll('_', ' '));
     }
     return labels.isEmpty ? '—' : labels.join(' · ');
+  }
+
+  /// Shared "show all / show fewer" affordance for the capped report lists —
+  /// the export still carries the complete table either way.
+  Widget _showAllToggle({
+    required bool expanded,
+    required int shown,
+    required int total,
+    required String noun,
+    required VoidCallback onTap,
+  }) {
+    return Center(
+      child: TextButton.icon(
+        onPressed: onTap,
+        icon: Icon(
+          expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+          size: 18,
+        ),
+        label: Text(
+          expanded ? 'Show fewer $noun' : 'Show all $total $noun',
+        ),
+      ),
+    );
+  }
+
+  /// Expiry rows open a detail sheet with the batch facts flattened for
+  /// display — suggested actions arrive as a list, so they are joined first.
+  Future<void> _openExpiry(Map<String, dynamic> row) {
+    final flat = Map<String, dynamic>.from(row)
+      ..['name'] = '${row['productName'] ?? 'Product'}'
+      ..['suggestedActions'] = _actionsLabel(row['suggestedActions']);
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) =>
+          GenericDetailSheet(row: flat, session: widget.session),
+    );
   }
 
   Future<void> _openExport() =>
@@ -615,9 +657,15 @@ class _InventoryReportPageState extends State<InventoryReportPage> {
       0,
       (s, row) => s + (pickAmount(row, ['quantityAtRisk']) ?? 0),
     );
-    final displayExpiry = expiry.take(12).toList();
-    final displayProducts = products.take(10).toList();
-    final displayDays = daily.reversed.take(10).toList();
+    final displayExpiry = _showAllExpiry
+        ? expiry
+        : expiry.take(12).toList();
+    final displayProducts = _showAllProducts
+        ? products
+        : products.take(10).toList();
+    final displayDays = _showAllDays
+        ? daily.reversed.toList()
+        : daily.reversed.take(10).toList();
     final exportEnabled = !_loading && _error == null;
 
     return Scaffold(
@@ -779,18 +827,23 @@ class _InventoryReportPageState extends State<InventoryReportPage> {
                     children: [
                       for (var i = 0; i < displayExpiry.length; i++) ...[
                         if (i > 0) const Divider(height: 1, indent: 68),
-                        _ExpiryTile(row: displayExpiry[i]),
+                        _ExpiryTile(
+                          row: displayExpiry[i],
+                          onTap: () => _openExpiry(displayExpiry[i]),
+                        ),
                       ],
                     ],
                   ),
                 ),
-                if (expiry.length > displayExpiry.length) ...[
+                if (expiry.length > 12 || _showAllExpiry) ...[
                   const SizedBox(height: 8),
-                  ReportNoteCard(
-                    text:
-                        'Showing the ${displayExpiry.length} most urgent of '
-                        '${expiry.length} batches — export for the full expiry '
-                        'schedule with suggested actions.',
+                  _showAllToggle(
+                    expanded: _showAllExpiry,
+                    shown: 12,
+                    total: expiry.length,
+                    noun: 'batches',
+                    onTap: () =>
+                        setState(() => _showAllExpiry = !_showAllExpiry),
                   ),
                 ],
               ],
@@ -875,13 +928,14 @@ class _InventoryReportPageState extends State<InventoryReportPage> {
                     ],
                   ),
                 ),
-                if (daily.length > displayDays.length) ...[
+                if (daily.length > 10 || _showAllDays) ...[
                   const SizedBox(height: 8),
-                  ReportNoteCard(
-                    text:
-                        'Showing the latest ${displayDays.length} of '
-                        '${daily.length} trading days — export for the complete '
-                        'daily movement table.',
+                  _showAllToggle(
+                    expanded: _showAllDays,
+                    shown: 10,
+                    total: daily.length,
+                    noun: 'trading days',
+                    onTap: () => setState(() => _showAllDays = !_showAllDays),
                   ),
                 ],
                 const SizedBox(height: 16),
@@ -900,13 +954,15 @@ class _InventoryReportPageState extends State<InventoryReportPage> {
                     ],
                   ),
                 ),
-                if (products.length > displayProducts.length) ...[
+                if (products.length > 10 || _showAllProducts) ...[
                   const SizedBox(height: 8),
-                  ReportNoteCard(
-                    text:
-                        'Showing the top ${displayProducts.length} of '
-                        '${products.length} products — export for the full '
-                        'product movement table.',
+                  _showAllToggle(
+                    expanded: _showAllProducts,
+                    shown: 10,
+                    total: products.length,
+                    noun: 'products',
+                    onTap: () =>
+                        setState(() => _showAllProducts = !_showAllProducts),
                   ),
                 ],
               ],
@@ -943,9 +999,10 @@ class _InventoryReportPageState extends State<InventoryReportPage> {
 }
 
 class _ExpiryTile extends StatelessWidget {
-  const _ExpiryTile({required this.row});
+  const _ExpiryTile({required this.row, this.onTap});
 
   final Map<String, dynamic> row;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -958,6 +1015,7 @@ class _ExpiryTile extends StatelessWidget {
       row['suggestedActions'],
     );
     return ListTile(
+      onTap: onTap,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       leading: JadeIconBox(
         critical ? Icons.priority_high_rounded : Icons.hourglass_bottom_rounded,

@@ -7,6 +7,7 @@ import '../../core/session.dart';
 import '../../core/theme.dart';
 import '../../core/ui.dart';
 import '../../core/visuals.dart';
+import '../management/detail_sheets.dart';
 import 'report_data.dart';
 import 'report_export.dart';
 import 'report_widgets.dart';
@@ -37,6 +38,8 @@ class _ExpensesReportPageState extends State<ExpensesReportPage> {
 
   Map<String, dynamic> _summary = const {};
   List<Map<String, dynamic>> _rows = const [];
+  bool _showAllCategories = false;
+  bool _showAllRows = false;
 
   @override
   void initState() {
@@ -136,6 +139,18 @@ class _ExpensesReportPageState extends State<ExpensesReportPage> {
 
   Future<void> _openExport() =>
       showReportExportSheet(context, buildDocument: _buildDocument);
+
+  /// Register rows are full expense records, so they open the same detail
+  /// sheet used on the Team & access expenses module.
+  Future<void> _openExpense(Map<String, dynamic> row) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) =>
+          ExpenseDetailSheet(row: Map<String, dynamic>.from(row), session: widget.session),
+    );
+  }
 
   ReportDocument _buildDocument() {
     final total = _totalSpend;
@@ -302,8 +317,10 @@ class _ExpensesReportPageState extends State<ExpensesReportPage> {
     final topShare = topCategory != null && categoryTotal > 0
         ? (pickAmount(topCategory, ['total']) ?? 0) / categoryTotal
         : 0;
-    final displayCategories = categories.take(10).toList();
-    final displayRows = rows.take(25).toList();
+    final displayCategories = _showAllCategories
+        ? categories
+        : categories.take(10).toList();
+    final displayRows = _showAllRows ? rows : rows.take(25).toList();
 
     return Scaffold(
       appBar: AppBar(
@@ -436,13 +453,26 @@ class _ExpensesReportPageState extends State<ExpensesReportPage> {
                     ),
                   ),
                 ),
-                if (categories.length > displayCategories.length) ...[
+                if (categories.length > displayCategories.length ||
+                    _showAllCategories) ...[
                   const SizedBox(height: 8),
-                  ReportNoteCard(
-                    text:
-                        'Showing the top ${displayCategories.length} of '
-                        '${categories.length} categories — export for the '
-                        'complete breakdown.',
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: () => setState(
+                        () => _showAllCategories = !_showAllCategories,
+                      ),
+                      icon: Icon(
+                        _showAllCategories
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        _showAllCategories
+                            ? 'Show fewer categories'
+                            : 'Show all ${categories.length} categories',
+                      ),
+                    ),
                   ),
                 ],
               ],
@@ -467,18 +497,30 @@ class _ExpensesReportPageState extends State<ExpensesReportPage> {
                           row: displayRows[i],
                           category: _categoryName(displayRows[i]),
                           recordedBy: _recordedBy(displayRows[i]),
+                          onTap: () => _openExpense(displayRows[i]),
                         ),
                       ],
                     ],
                   ),
                 ),
-                if (rows.length > displayRows.length) ...[
+                if (rows.length > displayRows.length || _showAllRows) ...[
                   const SizedBox(height: 8),
-                  ReportNoteCard(
-                    text:
-                        'Showing the latest ${displayRows.length} of '
-                        '${rows.length} entries — export for the full '
-                        'register.',
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: () =>
+                          setState(() => _showAllRows = !_showAllRows),
+                      icon: Icon(
+                        _showAllRows
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        _showAllRows
+                            ? 'Show fewer entries'
+                            : 'Show all ${rows.length} entries',
+                      ),
+                    ),
                   ),
                 ],
               ],
@@ -563,11 +605,13 @@ class _ExpenseTile extends StatelessWidget {
     required this.row,
     required this.category,
     required this.recordedBy,
+    this.onTap,
   });
 
   final Map<String, dynamic> row;
   final String category;
   final String recordedBy;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -588,6 +632,7 @@ class _ExpenseTile extends StatelessWidget {
       if (reference != null && reference.isNotEmpty) 'Ref $reference',
     ];
     return ListTile(
+      onTap: onTap,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       leading: const JadeIconBox(
         Icons.receipt_long_outlined,
