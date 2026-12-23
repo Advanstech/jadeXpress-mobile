@@ -65,6 +65,12 @@ class _DailySalesReportPageState extends State<DailySalesReportPage> {
 
   _DayMetric _metric = _DayMetric.revenue;
 
+  /// How many day rows the "Trading days" list renders. All-time ranges can
+  /// carry hundreds of days — the list pages in chunks instead of building
+  /// every tile up front.
+  static const _dayPageSize = 15;
+  int _visibleDays = _dayPageSize;
+
   @override
   void initState() {
     super.initState();
@@ -102,6 +108,7 @@ class _DailySalesReportPageState extends State<DailySalesReportPage> {
         _summary = reportMap(results[0]);
         _byDay = reportRows(results[1]);
         _posDaily = reportRows(results[2]);
+        _visibleDays = _dayPageSize;
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -551,7 +558,11 @@ class _DailySalesReportPageState extends State<DailySalesReportPage> {
                 Card(
                   child: Column(
                     children: [
-                      for (var i = days.length - 1; i >= 0; i--) ...[
+                      for (
+                        var i = days.length - 1;
+                        i >= days.length - _visibleDays && i >= 0;
+                        i--
+                      ) ...[
                         if (i < days.length - 1)
                           const Divider(height: 1, indent: 60),
                         _DaySalesTile(
@@ -561,6 +572,23 @@ class _DailySalesReportPageState extends State<DailySalesReportPage> {
                           colors: colors,
                         ),
                       ],
+                      if (days.length > _visibleDays)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: TextButton.icon(
+                            onPressed: () => setState(
+                              () => _visibleDays += _dayPageSize,
+                            ),
+                            icon: const Icon(
+                              Icons.expand_more_rounded,
+                              size: 18,
+                            ),
+                            label: Text(
+                              'Show ${(_visibleDays + _dayPageSize).clamp(0, days.length) - _visibleDays} older days '
+                              '(${days.length - _visibleDays} remaining)',
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
