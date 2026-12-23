@@ -86,22 +86,41 @@ class _InvoiceImportPageState extends State<InvoiceImportPage> {
         imageQuality: 75,
       );
     } on PlatformException catch (e) {
+      if (!mounted) return;
       setState(
         () => _error = e.code.contains('denied')
             ? 'JadeXpress needs camera / photo access. Enable it in Settings.'
             : 'Could not open the ${source == ImageSource.camera ? 'camera' : 'photo library'}.',
       );
       return;
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _error = source == ImageSource.camera
+            ? 'Could not open the camera on this device. Try uploading from the phone instead.'
+            : 'Could not open the photo library. Try taking a picture instead.',
+      );
+      return;
     }
-    if (file == null) return;
-    final bytes = await file.readAsBytes();
-    final mime = file.name.toLowerCase().endsWith('.png')
-        ? 'image/png'
-        : 'image/jpeg';
-    setState(() {
-      _image = bytes;
-      _dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
-    });
+    if (file == null || !mounted) return;
+    try {
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      final mime = file.name.toLowerCase().endsWith('.png')
+          ? 'image/png'
+          : 'image/jpeg';
+      setState(() {
+        _image = bytes;
+        _dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () =>
+            _error = 'Could not read that photo. Try another one or retake it.',
+      );
+      return;
+    }
     await _read();
   }
 
