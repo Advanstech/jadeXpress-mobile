@@ -22,199 +22,342 @@ class ApprovalsPage extends StatefulWidget {
 }
 
 class ApprovalsPageState extends State<ApprovalsPage> {
+  static const _visiblePageSize = 20;
+
   late final _repo = ApprovalsRepository(widget.session.api);
-  late Future<ApprovalsResult> _future;
+  ApprovalsFeed? _feed;
+  ApprovalsResult? _result;
+  String? _error;
+  bool _loading = true;
+  bool _loadingMore = false;
   ApprovalKind? _filter;
+  int _visibleCount = _visiblePageSize;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
     super.initState();
-    _future = _load();
+    _runLoad();
   }
 
-  Future<ApprovalsResult> _load() async {
-    final result = await _repo.loadPendingResult();
-    if (!mounted) return result;
-    widget.onPendingChanged?.call(result.items.length);
-    // After a decision empties the queue that was open, drop the filter so the
-    // manager lands on the live queue instead of a stranded empty view.
-    if (_filter != null && !result.items.any((item) => item.kind == _filter)) {
-      setState(() => _filter = null);
+  Future<void> _runLoad() async {
+    final generation = ++_loadGeneration;
+    final feed = _repo.createFeed();
+    try {
+      final result = await feed.loadFirst();
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _feed = feed;
+        _result = result;
+        _error = null;
+        _loading = false;
+        _loadingMore = false;
+        _visibleCount = _visiblePageSize;
+        // After a decision empties the queue that was open, drop the filter so
+        // the manager lands on the live queue instead of a stranded empty view.
+        if (_filter != null &&
+            !result.items.any((item) => item.kind == _filter)) {
+          _filter = null;
+        }
+      });
+      widget.onPendingChanged?.call(result.items.length);
+    } catch (e) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _error = e is ApiException
+            ? e.message
+            : 'The approval queues could not be loaded.';
+      });
     }
-    return result;
   }
 
   /// A block body is essential here: an arrow callback would return the newly
   /// assigned Future to setState, which Flutter rejects at runtime.
   void reload() {
+    if (!mounted) return;
     setState(() {
-      _future = _load();
+      _loading = true;
+      _error = null;
     });
+    _runLoad();
   }
 
   Future<void> _refresh() async {
-    reload();
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    await _runLoad();
+  }
+
+  void _selectFilter(ApprovalKind? kind) {
+    setState(() {
+      _filter = kind;
+      _visibleCount = _visiblePageSize;
+    });
+  }
+
+  Future<void> _loadMore() async {
+    final feed = _feed;
+    final current = _result;
+    if (_loadingMore || feed == null || current == null) return;
+
+    final currentItems = _filter == null
+        ? current.items
+        : current.items.where((item) => item.kind == _filter).toList();
+
+    // Reveal the next slice of rows already in memory before paying for a
+    // network round-trip.
+    if (_visibleCount < currentItems.length) {
+      setState(() => _visibleCount += _visiblePageSize);
+      return;
+    }
+    if (!current.hasMore) return;
+
+    final oldMatching = currentItems.length;
+    final shownBefore = _visibleCount < oldMatching
+        ? _visibleCount
+        : oldMatching;
+    setState(() => _loadingMore = true);
     try {
-      await _future;
-    } catch (_) {
-      // FutureBuilder owns the visible error state.
+      var updated = await feed.loadMore();
+      if (!mounted) return;
+      // A kind filter may only exist on older pages; keep scanning so one tap
+      // lands on rows the manager can actually see.
+      for (var i = 0; i < 3 && _filter != null && updated.hasMore; i++) {
+        final matching = updated.items
+            .where((item) => item.kind == _filter)
+            .length;
+        if (matching > oldMatching) break;
+        updated = await feed.loadMore();
+        if (!mounted) return;
+      }
+      setState(() {
+        _result = updated;
+        _loadingMore = false;
+        _visibleCount = shownBefore + _visiblePageSize;
+        if (_filter != null &&
+            !updated.items.any((item) => item.kind == _filter)) {
+          _filter = null;
+        }
+      });
+      widget.onPendingChanged?.call(updated.items.length);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e is ApiException
+                ? e.message
+                : 'Older approvals could not be loaded.',
+          ),
+        ),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: _refresh,
-      child: FutureBuilder<ApprovalsResult>(
-        future: _future,
-        builder: (context, snapshot) {
-          final padding = ResponsiveLayout.listPadding(
-            context,
-            top: 18,
-            bottom: 32,
-            includeBottomSafeArea: false,
-          );
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: padding,
-              children: const [
-                PageIntro(
-                  eyebrow: 'DECISION DESK',
-                  title: 'Approvals',
-                  subtitle: 'Everything waiting for your review, in one place.',
-                ),
-                SizedBox(height: 70),
-                LoadingState(label: 'Gathering every approval queue…'),
-              ],
-            );
-          }
-          if (snapshot.hasError) {
-            return ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: padding,
-              children: [
-                const PageIntro(
-                  eyebrow: 'DECISION DESK',
-                  title: 'Approvals',
-                  subtitle: 'Everything waiting for your review, in one place.',
-                ),
-                const SizedBox(height: 24),
-                InlineError(
-                  message: snapshot.error is ApiException
-                      ? (snapshot.error as ApiException).message
-                      : 'The approval queues could not be loaded.',
-                  onRetry: reload,
-                ),
-              ],
-            );
-          }
+    return RefreshIndicator(onRefresh: _refresh, child: _buildBody(context));
+  }
 
-          final result =
-              snapshot.data ??
-              const ApprovalsResult(items: [], incomplete: true);
-          final allItems = result.items;
-          final incomplete = result.incomplete;
-          final colors = context.jadeColors;
-          final items = _filter == null
-              ? allItems
-              : allItems.where((item) => item.kind == _filter).toList();
-          return ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: padding,
-            children: [
-              PageIntro(
-                eyebrow: 'DECISION DESK',
-                title: 'Approvals',
-                subtitle: allItems.isEmpty
-                    ? (incomplete
-                          ? 'Some approval queues could not be read. Pull down to try again.'
-                          : 'Your queues are clear. Pull down to check again.')
-                    : '${allItems.length} open item${allItems.length == 1 ? '' : 's'} · newest first',
-                trailing: allItems.isEmpty || incomplete
-                    ? null
-                    : const JadeIconBox(Icons.fact_check_outlined, size: 44),
-              ),
-              const SizedBox(height: 18),
-              if (incomplete) ...[
-                InlineWarning(
-                  title: 'Not every queue could be read',
-                  message: allItems.isEmpty
-                      ? 'You are offline or the server did not answer, so this is not a confirmed all-clear. Decisions still need a connection.'
-                      : 'Offline or the server did not answer — some queues may be missing below. Items shown are from the last successful read.',
+  Widget _buildBody(BuildContext context) {
+    final padding = ResponsiveLayout.listPadding(
+      context,
+      top: 18,
+      bottom: 32,
+      includeBottomSafeArea: false,
+    );
+    if (_loading) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: padding,
+        children: const [
+          PageIntro(
+            eyebrow: 'DECISION DESK',
+            title: 'Approvals',
+            subtitle: 'Everything waiting for your review, in one place.',
+          ),
+          SizedBox(height: 70),
+          LoadingState(label: 'Gathering every approval queue…'),
+        ],
+      );
+    }
+    if (_error != null) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: padding,
+        children: [
+          const PageIntro(
+            eyebrow: 'DECISION DESK',
+            title: 'Approvals',
+            subtitle: 'Everything waiting for your review, in one place.',
+          ),
+          const SizedBox(height: 24),
+          InlineError(message: _error!, onRetry: reload),
+        ],
+      );
+    }
+
+    final result =
+        _result ?? const ApprovalsResult(items: [], incomplete: true);
+    final allItems = result.items;
+    final incomplete = result.incomplete;
+    final colors = context.jadeColors;
+    final items = _filter == null
+        ? allItems
+        : allItems.where((item) => item.kind == _filter).toList();
+    final visible = items.length <= _visibleCount
+        ? items
+        : items.sublist(0, _visibleCount);
+    final hasLocalMore = visible.length < items.length;
+    final hasMore = hasLocalMore || result.hasMore;
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: padding,
+      children: [
+        PageIntro(
+          eyebrow: 'DECISION DESK',
+          title: 'Approvals',
+          subtitle: allItems.isEmpty
+              ? (incomplete
+                    ? 'Some approval queues could not be read. Pull down to try again.'
+                    : (result.hasMore
+                          ? 'No open items on the newest page · older records may still need review.'
+                          : 'Your queues are clear. Pull down to check again.'))
+              : '${allItems.length} open item${allItems.length == 1 ? '' : 's'} · newest first${result.hasMore ? ' · more available' : ''}',
+          trailing: allItems.isEmpty || incomplete
+              ? null
+              : const JadeIconBox(Icons.fact_check_outlined, size: 44),
+        ),
+        const SizedBox(height: 18),
+        if (incomplete) ...[
+          InlineWarning(
+            title: 'Not every queue could be read',
+            message: allItems.isEmpty
+                ? 'You are offline or the server did not answer, so this is not a confirmed all-clear. Decisions still need a connection.'
+                : 'Offline or the server did not answer — some queues may be missing below. Items shown are from the last successful read.',
+          ),
+          const SizedBox(height: 18),
+        ],
+        if (allItems.isEmpty && !incomplete && !result.hasMore)
+          _AllClear(onRefresh: reload)
+        else if (allItems.isEmpty && !incomplete)
+          _OlderQueuePrompt(loading: _loadingMore, onLoadMore: _loadMore)
+        else if (allItems.isEmpty)
+          Center(
+            child: OutlinedButton.icon(
+              onPressed: reload,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Try again'),
+            ),
+          )
+        else ...[
+          _QueueSummary(items: allItems),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 42,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                _FilterChip(
+                  label: 'All ${allItems.length}',
+                  selected: _filter == null,
+                  onSelected: () => _selectFilter(null),
                 ),
-                const SizedBox(height: 18),
-              ],
-              if (allItems.isEmpty && !incomplete)
-                _AllClear(onRefresh: reload)
-              else if (allItems.isEmpty)
-                Center(
-                  child: OutlinedButton.icon(
-                    onPressed: reload,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Try again'),
-                  ),
-                )
-              else ...[
-                _QueueSummary(items: allItems),
-                const SizedBox(height: 16),
-                SizedBox(
-                  height: 42,
-                  child: ListView(
-                    scrollDirection: Axis.horizontal,
-                    children: [
-                      _FilterChip(
-                        label: 'All ${allItems.length}',
-                        selected: _filter == null,
-                        onSelected: () => setState(() => _filter = null),
-                      ),
-                      for (final kind in ApprovalKind.values)
-                        if (allItems.any((item) => item.kind == kind)) ...[
-                          const SizedBox(width: 8),
-                          _FilterChip(
-                            label:
-                                '${_shortLabel(kind)} ${allItems.where((item) => item.kind == kind).length}',
-                            selected: _filter == kind,
-                            onSelected: () => setState(() => _filter = kind),
-                          ),
-                        ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                if (items.isEmpty)
-                  _FilteredEmpty(
-                    label: _filter?.label ?? '',
-                    onClear: () => setState(() => _filter = null),
-                  )
-                else
-                  for (final item in items) ...[
-                    _ApprovalCard(
-                      item: item,
-                      canApprove:
-                          widget.session.staff != null &&
-                          item.kind.canBeApprovedBy(widget.session.staff!),
-                      onDecide: () => _openDecision(item),
+                for (final kind in ApprovalKind.values)
+                  if (allItems.any((item) => item.kind == kind)) ...[
+                    const SizedBox(width: 8),
+                    _FilterChip(
+                      label:
+                          '${_shortLabel(kind)} ${allItems.where((item) => item.kind == kind).length}',
+                      selected: _filter == kind,
+                      onSelected: () => _selectFilter(kind),
                     ),
-                    const SizedBox(height: 12),
                   ],
-                const SizedBox(height: 8),
-                Center(
-                  child: Text(
-                    'Every decision is verified by the API and written to the audit log.',
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (items.isEmpty)
+            _FilteredEmpty(
+              label: _filter?.label ?? '',
+              onClear: () => _selectFilter(null),
+            )
+          else
+            for (final item in visible) ...[
+              _ApprovalCard(
+                item: item,
+                canApprove:
+                    widget.session.staff != null &&
+                    item.kind.canBeApprovedBy(widget.session.staff!),
+                onDecide: () => _openDecision(item),
+              ),
+              const SizedBox(height: 12),
+            ],
+          if (hasMore) ...[
+            const SizedBox(height: 4),
+            Center(
+              child: Column(
+                children: [
+                  Text(
+                    'Showing ${visible.length} of ${items.length} loaded'
+                    '${result.hasMore ? ' · older pages on server' : ''}',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: colors.muted,
                       fontSize: 12,
-                      height: 1.45,
+                      fontFeatures: JadeTheme.tabularFigures,
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _loadingMore ? null : _loadMore,
+                    icon: _loadingMore
+                        ? const SizedBox(
+                            height: 16,
+                            width: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.expand_more_rounded, size: 18),
+                    label: Text(
+                      _loadingMore
+                          ? 'Loading older approvals…'
+                          : 'Load more approvals',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+          ] else if (items.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Center(
+              child: Text(
+                'Showing all ${items.length} loaded',
+                style: TextStyle(
+                  color: colors.muted,
+                  fontSize: 12,
+                  fontFeatures: JadeTheme.tabularFigures,
                 ),
-              ],
-            ],
-          );
-        },
-      ),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          const SizedBox(height: 8),
+          Center(
+            child: Text(
+              'Every decision is verified by the API and written to the audit log.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: colors.muted, fontSize: 12, height: 1.45),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -1758,6 +1901,56 @@ class _ApprovalCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _OlderQueuePrompt extends StatelessWidget {
+  const _OlderQueuePrompt({required this.loading, required this.onLoadMore});
+
+  final bool loading;
+  final VoidCallback onLoadMore;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.jadeColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 34),
+      decoration: BoxDecoration(
+        color: colors.primaryContainer,
+        borderRadius: BorderRadius.circular(26),
+      ),
+      child: Column(
+        children: [
+          const JadeIconBox(Icons.history_rounded, size: 60),
+          const SizedBox(height: 18),
+          Text(
+            'Older records may still need review',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'The newest page had no open items, but some queues have older pages on the server.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: colors.muted, height: 1.5),
+          ),
+          const SizedBox(height: 18),
+          FilledButton.icon(
+            onPressed: loading ? null : onLoadMore,
+            icon: loading
+                ? const SizedBox(
+                    height: 16,
+                    width: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.expand_more_rounded, size: 18),
+            label: Text(
+              loading ? 'Checking older records…' : 'Load older approvals',
+            ),
+          ),
+        ],
       ),
     );
   }

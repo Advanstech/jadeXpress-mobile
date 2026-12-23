@@ -10,7 +10,7 @@ import '../../core/visuals.dart';
 import '../approvals/approvals_repository.dart';
 import '../audit/audit_logs_page.dart';
 import '../branches/branches_page.dart';
-import '../reports/reports_page.dart';
+import '../reports/report_hub_page.dart';
 
 class OverviewPage extends StatefulWidget {
   const OverviewPage({
@@ -345,14 +345,15 @@ class OverviewPageState extends State<OverviewPage> {
                     const Divider(height: 1, indent: 68),
                     _QuickAction(
                       icon: Icons.analytics_outlined,
-                      title: 'Executive analytics',
+                      title: 'Report centre',
                       subtitle: canSwitch
-                          ? 'Revenue, cashiers & top SKUs across branches'
-                          : 'Period revenue, cashier leaderboard & top SKUs',
+                          ? 'Sales, stock & finance reports across branches'
+                          : 'Sales, stock, finance & operations reports',
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => ReportsPage(session: widget.session),
+                          builder: (_) =>
+                              ReportHubPage(session: widget.session),
                         ),
                       ),
                     ),

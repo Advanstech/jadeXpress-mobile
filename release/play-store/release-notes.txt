@@ -1,7 +1,9 @@
-First JadeXpress Manager release for Android.
+JadeXpress Manager 1.0.4 for Android.
 
+- Paginated approval queues, so older end-of-day, refund, expense, purchase-order and payment decisions remain reachable.
+- Report centre with sales, stock, procurement, expense, end-of-day, branch and profit-and-loss reports.
+- Colour-coded Excel workbooks, CSV exports and native report sharing.
 - Business overview with sales and stock-health visuals.
-- Approval queues for end-of-day, refunds, expenses, purchase orders and payment requests.
 - Inventory, supplier, team and expense management tools.
 - Finance and payment workspaces.
 - Authorized branch switching.

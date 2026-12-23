@@ -11,7 +11,7 @@ import '../finance/finance_workspace.dart';
 import '../management/management_workspace.dart';
 import '../payments/rail_status_page.dart';
 import '../profile/profile_page.dart';
-import '../reports/reports_page.dart';
+import '../reports/report_hub_page.dart';
 
 /// The wider live management workspace. Executive analytics, audit logs,
 /// branches, and operations are organised cleanly by leadership role.
@@ -38,10 +38,10 @@ class MorePage extends StatelessWidget {
       if (roleLevel >= 3)
         _TileSpec(
           icon: Icons.analytics_outlined,
-          title: 'Analytics',
-          subtitle: 'Period revenue, top SKUs & cashiers',
+          title: 'Reports',
+          subtitle: 'Sales, stock & finance reports',
           badge: 'EXEC',
-          onTap: () => _open(context, ReportsPage(session: session)),
+          onTap: () => _open(context, ReportHubPage(session: session)),
         ),
       if (roleLevel >= 4)
         _TileSpec(

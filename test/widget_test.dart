@@ -305,7 +305,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     for (final label in [
-      'Analytics',
+      'Reports',
       'Audit log',
       'Branches',
       'Inventory',

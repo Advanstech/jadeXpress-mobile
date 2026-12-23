@@ -6,20 +6,37 @@ import 'package:flutter/services.dart';
 
 import '../../core/format.dart';
 import '../../core/line_chart.dart';
-import '../../core/money_text.dart';
 import '../../core/offline_banner.dart';
 import '../../core/session.dart';
 import '../../core/theme.dart';
 import '../../core/ui.dart';
 import '../../core/visuals.dart';
+import 'report_export.dart';
+import 'report_widgets.dart';
 
 /// Executive sales & performance analytics for Owners, Managers, and
 /// Supervisors (`GET /reporting/*`). Owners can toggle between the active
-/// branch and all branches (`storeId=all`).
+/// branch and all branches (`storeId=all`). Every section also exports as a
+/// branded Excel workbook, CSV or shareable summary.
 class ReportsPage extends StatefulWidget {
-  const ReportsPage({super.key, required this.session});
+  const ReportsPage({
+    super.key,
+    required this.session,
+    this.initialPeriod,
+    this.initialRange,
+    this.initialAllBranches = false,
+    this.embedded = false,
+  });
 
   final SessionController session;
+
+  /// Lets the Reports hub open straight into a chosen window/scope.
+  final JadePeriodPreset? initialPeriod;
+  final JadeDateRange? initialRange;
+  final bool initialAllBranches;
+
+  /// True when pushed from the hub — keeps the app bar title short.
+  final bool embedded;
 
   @override
   State<ReportsPage> createState() => _ReportsPageState();
@@ -35,7 +52,7 @@ class _ReportsPageState extends State<ReportsPage> {
     JadePeriodPreset.thisMonth,
   ];
 
-  JadeDateRange _period = JadeDateRange.forPreset(JadePeriodPreset.last7);
+  late JadeDateRange _period;
   bool _allBranches = false;
   bool _loading = true;
   String? _error;
@@ -53,8 +70,20 @@ class _ReportsPageState extends State<ReportsPage> {
   @override
   void initState() {
     super.initState();
+    _period = reportInitialRange(
+      widget.initialRange,
+      fallback: widget.initialPeriod ?? JadePeriodPreset.last7,
+    );
+    _allBranches =
+        widget.initialAllBranches &&
+        (widget.session.staff?.canSwitchBranches ?? false) &&
+        widget.session.branches.length > 1;
     _load();
   }
+
+  String get _scopeTitle => _allBranches
+      ? 'All branches combined'
+      : (widget.session.activeStoreName ?? 'Active branch');
 
   Widget _salesHistoryChart(JadeColors colors) {
     final range = _period.from == null
@@ -117,7 +146,7 @@ class _ReportsPageState extends State<ReportsPage> {
         widget.session.api.get('reporting/by-day', query: query),
         widget.session.api.get(
           'reporting/top-products',
-          query: {...query, 'limit': 8},
+          query: {...query, 'limit': 50},
         ),
         widget.session.api.get('reporting/by-cashier', query: query),
         widget.session.api.get('reporting/by-category', query: query),
@@ -162,26 +191,432 @@ class _ReportsPageState extends State<ReportsPage> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.jadeColors;
-    final staff = widget.session.staff;
-    final canMultiBranch =
-        (staff?.canSwitchBranches ?? false) &&
-        widget.session.branches.length > 1;
-    final scopeTitle = _allBranches
-        ? 'All branches combined'
-        : (widget.session.activeStoreName ?? 'Active branch');
+  Future<void> _openExport() =>
+      showReportExportSheet(context, buildDocument: _buildDocument);
 
+  /// ABC stock classes over the listed products: A takes the first 80% of
+  /// revenue, B the next 15%, C the long tail.
+  List<String> _abcClasses(List<Map<String, dynamic>> products) {
+    final revenues = [
+      for (final row in products) pickAmount(row, ['totalRevenuePesewas']) ?? 0,
+    ];
+    final total = revenues.fold<num>(0, (sum, value) => sum + value);
+    if (total <= 0) return List.filled(products.length, 'C');
+    var cumulative = 0.0;
+    final classes = <String>[];
+    for (final revenue in revenues) {
+      final before = cumulative / total;
+      classes.add(before < 0.80 ? 'A' : (before < 0.95 ? 'B' : 'C'));
+      cumulative += revenue;
+    }
+    return classes;
+  }
+
+  static const _weekdays = [
+    'Sunday',
+    'Monday',
+    'Tuesday',
+    'Wednesday',
+    'Thursday',
+    'Friday',
+    'Saturday',
+  ];
+
+  static String _weekdayName(dynamic dow) {
+    final index = dow is num ? dow.toInt() : int.tryParse('${dow ?? ''}') ?? 0;
+    return _weekdays[index % 7];
+  }
+
+  static String _hourRange(dynamic hour) {
+    final raw = hour is num ? hour.toInt() : int.tryParse('${hour ?? ''}') ?? 0;
+    final start = raw % 24;
+    final end = (start + 1) % 24;
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(start)}:00 – ${two(end)}:00';
+  }
+
+  List<ReportCell> _productReportRow(
+    int index,
+    List<String> abc,
+    num totalRevenue,
+  ) {
+    final row = _topProducts[index];
+    final revenue = pickAmount(row, ['totalRevenuePesewas']) ?? 0;
+    final cls = index < abc.length ? abc[index] : 'C';
+    final tone = cls == 'A'
+        ? ReportTone.gold
+        : (cls == 'B' ? ReportTone.positive : ReportTone.neutral);
+    return [
+      ReportCell.integer(index + 1),
+      ReportCell.text('${row['productName'] ?? 'Product'}'),
+      ReportCell.text('${row['productSku'] ?? '—'}'),
+      ReportCell.integer(pickAmount(row, ['totalQtySold']) ?? 0),
+      ReportCell.money(revenue),
+      ReportCell.percent(totalRevenue > 0 ? revenue / totalRevenue : 0),
+      ReportCell.text(cls, tone: tone),
+    ];
+  }
+
+  List<ReportCell> _cashierReportRow(
+    int rank,
+    Map<String, dynamic> row,
+    num totalRevenue,
+  ) {
+    final first = '${row['firstName'] ?? ''}'.trim();
+    final last = '${row['lastName'] ?? ''}'.trim();
+    final name = '$first $last'.trim();
+    final revenue = pickAmount(row, ['totalRevenuePesewas']) ?? 0;
+    return [
+      ReportCell.integer(rank),
+      ReportCell.text(name.isEmpty ? 'Staff #$rank' : name),
+      ReportCell.integer(pickAmount(row, ['saleCount']) ?? 0),
+      ReportCell.money(revenue),
+      ReportCell.money(pickAmount(row, ['avgOrderValuePesewas']) ?? 0),
+      ReportCell.percent(totalRevenue > 0 ? revenue / totalRevenue : 0),
+    ];
+  }
+
+  ReportDocument _buildDocument() {
     final revenue = pickAmount(_summary, ['totalRevenuePesewas']) ?? 0;
     final salesCount = pickAmount(_summary, ['totalSales'])?.toInt() ?? 0;
     final avgBasket = pickAmount(_summary, ['avgOrderValuePesewas']) ?? 0;
     final discounts = pickAmount(_summary, ['totalDiscountsPesewas']) ?? 0;
+    final abc = _abcClasses(_topProducts);
+
+    final dailyRows = [..._byDay]
+      ..sort((a, b) => '${a['date'] ?? ''}'.compareTo('${b['date'] ?? ''}'));
+    final dayRevenueTotal = dailyRows.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['revenue']) ?? 0),
+    );
+    final dayCountTotal = dailyRows.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['count']) ?? 0),
+    );
+
+    Map<String, dynamic>? bestDay;
+    for (final row in dailyRows) {
+      if ((pickAmount(row, ['revenue']) ?? 0) >
+          (pickAmount(bestDay ?? const {}, ['revenue']) ?? -1)) {
+        bestDay = row;
+      }
+    }
+
+    Map<String, dynamic>? peakRow;
+    for (final row in _heatmap) {
+      if ((pickAmount(row, ['revenue']) ?? 0) >
+          (pickAmount(peakRow ?? const {}, ['revenue']) ?? -1)) {
+        peakRow = row;
+      }
+    }
+
+    final productRevenueTotal = _topProducts.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['totalRevenuePesewas']) ?? 0),
+    );
+    final productQtyTotal = _topProducts.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['totalQtySold']) ?? 0),
+    );
+
+    final cashierRevenueTotal = _byCashier.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['totalRevenuePesewas']) ?? 0),
+    );
+    final cashierCountTotal = _byCashier.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['saleCount']) ?? 0),
+    );
+
+    final tenders = _TenderMix.bucketsFor(_byTender);
+    final tenderTotal = tenders.fold<num>(0, (sum, row) => sum + row.value);
+    final tenderCountTotal = tenders.fold<int>(
+      0,
+      (sum, row) => sum + row.count,
+    );
+
+    final categories = [..._byCategory]
+      ..sort(
+        (a, b) => (pickAmount(b, ['totalRevenuePesewas']) ?? 0).compareTo(
+          pickAmount(a, ['totalRevenuePesewas']) ?? 0,
+        ),
+      );
+    final categoryTotal = categories.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['totalRevenuePesewas']) ?? 0),
+    );
+    final categoryQtyTotal = categories.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['totalQtySold']) ?? 0),
+    );
+
+    final heatmap = [..._heatmap]
+      ..sort((a, b) {
+        final dayA = (pickAmount(a, ['dayOfWeek']) ?? 0).toInt();
+        final dayB = (pickAmount(b, ['dayOfWeek']) ?? 0).toInt();
+        if (dayA != dayB) return dayA.compareTo(dayB);
+        return (pickAmount(a, ['hour']) ?? 0).toInt().compareTo(
+          (pickAmount(b, ['hour']) ?? 0).toInt(),
+        );
+      });
+    final heatCountTotal = heatmap.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['count']) ?? 0),
+    );
+    final heatRevenueTotal = heatmap.fold<num>(
+      0,
+      (sum, row) => sum + (pickAmount(row, ['revenue']) ?? 0),
+    );
+
+    final kpis = <ReportKpi>[
+      ReportKpi(
+        label: 'Period revenue',
+        cell: ReportCell.money(revenue),
+        caption: _period.label,
+      ),
+      ReportKpi(
+        label: 'Receipts',
+        cell: ReportCell.integer(salesCount),
+        caption: 'sales & paid orders',
+      ),
+      ReportKpi(
+        label: 'Average basket',
+        cell: ReportCell.money(avgBasket.round()),
+        caption: 'per receipt',
+      ),
+      ReportKpi(
+        label: 'Discounts given',
+        cell: ReportCell.money(discounts),
+        caption: 'POS discounts',
+      ),
+      if (_topProducts.isNotEmpty)
+        ReportKpi(
+          label: 'Top product',
+          cell: ReportCell.text(
+            '${_topProducts.first['productName'] ?? 'Product'}',
+          ),
+          caption:
+              '${pickAmount(_topProducts.first, ['totalQtySold'])?.toInt() ?? 0} '
+              'units · ${money(pickAmount(_topProducts.first, ['totalRevenuePesewas']) ?? 0)}',
+        ),
+      if (bestDay != null)
+        ReportKpi(
+          label: 'Best trading day',
+          cell: ReportCell.date(bestDay['date']),
+          caption: money(pickAmount(bestDay, ['revenue']) ?? 0),
+        ),
+      if (peakRow != null)
+        ReportKpi(
+          label: 'Peak trading hour',
+          cell: ReportCell.text(
+            '${_weekdayName(peakRow['dayOfWeek'])} · ${_hourRange(peakRow['hour'])}',
+          ),
+          caption: money(pickAmount(peakRow, ['revenue']) ?? 0),
+        ),
+    ];
+
+    final tables = <ReportTable>[
+      if (dailyRows.isNotEmpty)
+        ReportTable(
+          title: 'Daily performance',
+          description:
+              'Revenue, receipts and average basket for every trading day.',
+          headers: const [
+            'Date',
+            'Revenue (GH₵)',
+            'Receipts',
+            'Avg basket (GH₵)',
+          ],
+          rows: [
+            for (final row in dailyRows)
+              [
+                ReportCell.date(row['date']),
+                ReportCell.money(pickAmount(row, ['revenue']) ?? 0),
+                ReportCell.integer(pickAmount(row, ['count']) ?? 0),
+                ReportCell.money(pickAmount(row, ['avgOrder']) ?? 0),
+              ],
+          ],
+          totals: [
+            const ReportCell.text('Total'),
+            ReportCell.money(dayRevenueTotal),
+            ReportCell.integer(dayCountTotal),
+            ReportCell.money(
+              dayCountTotal > 0 ? (dayRevenueTotal / dayCountTotal).round() : 0,
+            ),
+          ],
+        ),
+      if (_topProducts.isNotEmpty)
+        ReportTable(
+          title: 'Top selling products',
+          description:
+              'Ranked by revenue. ABC class: A = first 80% of listed product '
+              'revenue, B = next 15%, C = long tail.',
+          headers: const [
+            'Rank',
+            'Product',
+            'SKU',
+            'Units sold',
+            'Revenue (GH₵)',
+            'Share',
+            'ABC class',
+          ],
+          rows: [
+            for (var i = 0; i < _topProducts.length; i++)
+              _productReportRow(i, abc, productRevenueTotal),
+          ],
+          totals: [
+            const ReportCell.text(''),
+            ReportCell.text('${_topProducts.length} products'),
+            const ReportCell.text(''),
+            ReportCell.integer(productQtyTotal),
+            ReportCell.money(productRevenueTotal),
+            ReportCell.percent(productRevenueTotal > 0 ? 1 : 0),
+            const ReportCell.text(''),
+          ],
+        ),
+      if (_byCashier.isNotEmpty)
+        ReportTable(
+          title: 'Team leaderboard',
+          description: 'Revenue and average ticket per cashier.',
+          headers: const [
+            'Rank',
+            'Cashier',
+            'Sales',
+            'Revenue (GH₵)',
+            'Avg basket (GH₵)',
+            'Share',
+          ],
+          rows: [
+            for (var i = 0; i < _byCashier.length; i++)
+              _cashierReportRow(i + 1, _byCashier[i], cashierRevenueTotal),
+          ],
+          totals: [
+            const ReportCell.text(''),
+            const ReportCell.text('Team'),
+            ReportCell.integer(cashierCountTotal),
+            ReportCell.money(cashierRevenueTotal),
+            ReportCell.money(
+              cashierCountTotal > 0
+                  ? (cashierRevenueTotal / cashierCountTotal).round()
+                  : 0,
+            ),
+            ReportCell.percent(cashierRevenueTotal > 0 ? 1 : 0),
+          ],
+        ),
+      if (tenders.isNotEmpty)
+        ReportTable(
+          title: 'Tender mix',
+          description:
+              'How customers paid across till sales and paid storefront '
+              'orders. Split tenders are expanded into their components.',
+          headers: const ['Tender', 'Payments', 'Revenue (GH₵)', 'Share'],
+          rows: [
+            for (final tender in tenders)
+              [
+                ReportCell.text(tender.label),
+                ReportCell.integer(tender.count),
+                ReportCell.money(tender.value),
+                ReportCell.percent(
+                  tenderTotal > 0 ? tender.value / tenderTotal : 0,
+                ),
+              ],
+          ],
+          totals: [
+            const ReportCell.text('Total'),
+            ReportCell.integer(tenderCountTotal),
+            ReportCell.money(tenderTotal),
+            ReportCell.percent(tenderTotal > 0 ? 1 : 0),
+          ],
+        ),
+      if (categories.isNotEmpty)
+        ReportTable(
+          title: 'Category mix',
+          description: 'Share of POS revenue by product category.',
+          headers: const ['Category', 'Units sold', 'Revenue (GH₵)', 'Share'],
+          rows: [
+            for (final row in categories)
+              [
+                ReportCell.text('${row['categoryName'] ?? 'Uncategorised'}'),
+                ReportCell.integer(pickAmount(row, ['totalQtySold']) ?? 0),
+                ReportCell.money(pickAmount(row, ['totalRevenuePesewas']) ?? 0),
+                ReportCell.percent(
+                  categoryTotal > 0
+                      ? (pickAmount(row, ['totalRevenuePesewas']) ?? 0) /
+                            categoryTotal
+                      : 0,
+                ),
+              ],
+          ],
+          totals: [
+            const ReportCell.text('Total'),
+            ReportCell.integer(categoryQtyTotal),
+            ReportCell.money(categoryTotal),
+            ReportCell.percent(categoryTotal > 0 ? 1 : 0),
+          ],
+        ),
+      if (heatmap.isNotEmpty)
+        ReportTable(
+          title: 'Trading hours',
+          description:
+              'Receipts and revenue grouped by weekday and hour of sale.',
+          headers: const ['Day', 'Hour', 'Receipts', 'Revenue (GH₵)'],
+          rows: [
+            for (final row in heatmap)
+              [
+                ReportCell.text(_weekdayName(row['dayOfWeek'])),
+                ReportCell.text(_hourRange(row['hour'])),
+                ReportCell.integer(pickAmount(row, ['count']) ?? 0),
+                ReportCell.money(pickAmount(row, ['revenue']) ?? 0),
+              ],
+          ],
+          totals: [
+            const ReportCell.text('Total'),
+            const ReportCell.text(''),
+            ReportCell.integer(heatCountTotal),
+            ReportCell.money(heatRevenueTotal),
+          ],
+        ),
+    ];
+
+    return ReportDocument(
+      title: 'Sales & performance report',
+      subtitle: 'Revenue, products, team and tender performance',
+      periodLabel: _period.label,
+      scopeLabel: _scopeTitle,
+      generatedAt: DateTime.now(),
+      kpis: kpis,
+      tables: tables,
+      notes: const [
+        'Revenue combines completed and partially refunded POS sales with paid storefront orders.',
+        'Receipts count completed sales and paid storefront orders. Discounts are recorded on POS sales.',
+        'ABC class: A = first 80% of listed product revenue, B = next up to 95%, C = long tail.',
+        'Trading hours group receipts by weekday and hour of sale.',
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.jadeColors;
+    final revenue = pickAmount(_summary, ['totalRevenuePesewas']) ?? 0;
+    final salesCount = pickAmount(_summary, ['totalSales'])?.toInt() ?? 0;
+    final avgBasket = pickAmount(_summary, ['avgOrderValuePesewas']) ?? 0;
+    final discounts = pickAmount(_summary, ['totalDiscountsPesewas']) ?? 0;
+    final exportEnabled = !_loading && _error == null;
+    final abc = _abcClasses(_topProducts);
+    final displayProducts = _topProducts.take(8).toList();
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Executive analytics'),
+        title: Text(
+          widget.embedded ? 'Sales & performance' : 'Executive analytics',
+        ),
         actions: [
+          IconButton(
+            tooltip: 'Export & share report',
+            onPressed: exportEnabled ? _openExport : null,
+            icon: const Icon(Icons.ios_share_rounded),
+          ),
           IconButton(
             tooltip: 'Refresh analytics',
             onPressed: _load,
@@ -198,7 +633,7 @@ class _ReportsPageState extends State<ReportsPage> {
             PageIntro(
               eyebrow: 'LEADERSHIP INSIGHT',
               title: 'Performance at a glance.',
-              subtitle: '$scopeTitle · ${_period.label}',
+              subtitle: '$_scopeTitle · ${_period.label}',
             ),
             OfflineBanner(
               api: widget.session.api,
@@ -213,32 +648,14 @@ class _ReportsPageState extends State<ReportsPage> {
                 _load();
               },
             ),
-            if (canMultiBranch) ...[
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<bool>(
-                  showSelectedIcon: false,
-                  segments: [
-                    ButtonSegment(
-                      value: false,
-                      icon: const Icon(Icons.storefront_outlined, size: 17),
-                      label: Text(widget.session.activeStoreName ?? 'Branch'),
-                    ),
-                    const ButtonSegment(
-                      value: true,
-                      icon: Icon(Icons.hub_outlined, size: 17),
-                      label: Text('All branches'),
-                    ),
-                  ],
-                  selected: {_allBranches},
-                  onSelectionChanged: (value) {
-                    setState(() => _allBranches = value.first);
-                    _load();
-                  },
-                ),
-              ),
-            ],
+            ReportScopeToggle(
+              session: widget.session,
+              allBranches: _allBranches,
+              onChanged: (value) {
+                setState(() => _allBranches = value);
+                _load();
+              },
+            ),
             if (_loading) ...[
               const SizedBox(height: 12),
               const ClipRRect(
@@ -250,48 +667,19 @@ class _ReportsPageState extends State<ReportsPage> {
             if (_error != null)
               InlineError(message: _error!, onRetry: _load)
             else ...[
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  gradient: JadeTheme.executiveGradient,
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'PERIOD REVENUE · ${_period.label.toUpperCase()}',
-                      style: const TextStyle(
-                        color: JadeTheme.goldSoft,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.1,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    MoneyText(
-                      revenue,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 34,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.8,
-                        fontFeatures: JadeTheme.tabularFigures,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        _HeroStat(label: 'Receipts', value: '$salesCount'),
-                        _HeroStat(
-                          label: 'Avg basket',
-                          amountPesewas: avgBasket.round(),
-                        ),
-                        _HeroStat(label: 'Discounts', amountPesewas: discounts),
-                      ],
-                    ),
-                  ],
-                ),
+              ReportHero(
+                eyebrow: 'PERIOD REVENUE · ${_period.label}',
+                amountPesewas: revenue,
+                stats: [
+                  ReportHeroStat(label: 'Receipts', value: '$salesCount'),
+                  ReportHeroStat(
+                    label: 'Avg basket',
+                    amountPesewas: avgBasket.round(),
+                  ),
+                  ReportHeroStat(label: 'Discounts', amountPesewas: discounts),
+                ],
+                onExport: exportEnabled ? _openExport : null,
+                exportLabel: 'Export & share report',
               ),
               const SizedBox(height: 22),
               const SectionHeader(
@@ -358,22 +746,36 @@ class _ReportsPageState extends State<ReportsPage> {
               const SizedBox(height: 24),
               const SectionHeader(
                 'Top selling products',
-                subtitle: 'Ranked by revenue generated',
+                subtitle: 'Ranked by revenue · ABC stock class',
               ),
               const SizedBox(height: 10),
               if (_topProducts.isEmpty)
                 _EmptySection(text: 'No product movement recorded yet.')
-              else
+              else ...[
                 Card(
                   child: Column(
                     children: [
-                      for (var i = 0; i < _topProducts.length; i++) ...[
+                      for (var i = 0; i < displayProducts.length; i++) ...[
                         if (i > 0) const Divider(height: 1, indent: 62),
-                        _TopProductTile(row: _topProducts[i], rank: i + 1),
+                        _TopProductTile(
+                          row: displayProducts[i],
+                          rank: i + 1,
+                          abcClass: i < abc.length ? abc[i] : null,
+                        ),
                       ],
                     ],
                   ),
                 ),
+                if (_topProducts.length > displayProducts.length) ...[
+                  const SizedBox(height: 8),
+                  ReportNoteCard(
+                    text:
+                        'Showing the top ${displayProducts.length} of '
+                        '${_topProducts.length} products — export for the full '
+                        'ranked list with ABC classes.',
+                  ),
+                ],
+              ],
               const SizedBox(height: 24),
               const SectionHeader(
                 'Tender mix',
@@ -416,42 +818,76 @@ class _ReportsPageState extends State<ReportsPage> {
   }
 }
 
-class _HeroStat extends StatelessWidget {
-  const _HeroStat({required this.label, this.value = '', this.amountPesewas});
-  final String label;
-  final String value;
-  final num? amountPesewas;
+class _TopProductTile extends StatelessWidget {
+  const _TopProductTile({required this.row, required this.rank, this.abcClass});
+  final Map<String, dynamic> row;
+  final int rank;
+  final String? abcClass;
 
   @override
   Widget build(BuildContext context) {
-    const style = TextStyle(
-      color: Colors.white,
-      fontSize: 16,
-      fontWeight: FontWeight.w800,
-      fontFeatures: JadeTheme.tabularFigures,
-    );
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.65),
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-            ),
+    final colors = context.jadeColors;
+    final name = '${row['productName'] ?? 'Product'}';
+    final sku = '${row['productSku'] ?? ''}';
+    final qty = pickAmount(row, ['totalQtySold'])?.toInt() ?? 0;
+    final rev = pickAmount(row, ['totalRevenuePesewas']) ?? 0;
+    final abcLabel = abcClass == null ? '' : ' · Class $abcClass';
+    final abcColor = switch (abcClass) {
+      'A' => JadeTheme.gold,
+      'B' => colors.primaryStrong,
+      _ => colors.muted,
+    };
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      leading: Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: rank <= 3 ? JadeTheme.goldSoft : colors.surfaceAlt,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          '$rank',
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 14,
+            color: rank <= 3 ? JadeTheme.jadeDeep : colors.muted,
+            fontFeatures: JadeTheme.tabularFigures,
           ),
-          const SizedBox(height: 2),
-          if (amountPesewas != null)
-            MoneyText(amountPesewas, style: style)
-          else
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(value, style: style),
-            ),
-        ],
+        ),
+      ),
+      title: Text(
+        name,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+      ),
+      subtitle: Text.rich(
+        TextSpan(
+          text:
+              '${sku.isEmpty ? 'SKU' : sku} · $qty unit${qty == 1 ? '' : 's'} sold',
+          style: TextStyle(fontSize: 12.5, color: colors.muted),
+          children: [
+            if (abcLabel.isNotEmpty)
+              TextSpan(
+                text: abcLabel,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: abcColor,
+                ),
+              ),
+          ],
+        ),
+      ),
+      trailing: Text(
+        money(rev),
+        style: const TextStyle(
+          fontWeight: FontWeight.w800,
+          fontSize: 14.5,
+          fontFeatures: JadeTheme.tabularFigures,
+        ),
       ),
     );
   }
@@ -488,60 +924,6 @@ class _CashierTile extends StatelessWidget {
           fontWeight: FontWeight.w800,
           fontSize: 15,
           color: colors.primaryStrong,
-          fontFeatures: JadeTheme.tabularFigures,
-        ),
-      ),
-    );
-  }
-}
-
-class _TopProductTile extends StatelessWidget {
-  const _TopProductTile({required this.row, required this.rank});
-  final Map<String, dynamic> row;
-  final int rank;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.jadeColors;
-    final name = '${row['productName'] ?? 'Product'}';
-    final sku = '${row['productSku'] ?? ''}';
-    final qty = pickAmount(row, ['totalQtySold'])?.toInt() ?? 0;
-    final rev = pickAmount(row, ['totalRevenuePesewas']) ?? 0;
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      leading: Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          color: rank <= 3 ? JadeTheme.goldSoft : colors.surfaceAlt,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          '$rank',
-          style: TextStyle(
-            fontWeight: FontWeight.w800,
-            fontSize: 14,
-            color: rank <= 3 ? JadeTheme.jadeDeep : colors.muted,
-            fontFeatures: JadeTheme.tabularFigures,
-          ),
-        ),
-      ),
-      title: Text(
-        name,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
-      ),
-      subtitle: Text(
-        '${sku.isEmpty ? 'SKU' : sku} · $qty unit${qty == 1 ? '' : 's'} sold',
-        style: TextStyle(fontSize: 12.5, color: colors.muted),
-      ),
-      trailing: Text(
-        money(rev),
-        style: const TextStyle(
-          fontWeight: FontWeight.w800,
-          fontSize: 14.5,
           fontFeatures: JadeTheme.tabularFigures,
         ),
       ),
@@ -668,18 +1050,12 @@ class _TenderMix extends StatelessWidget {
     'other': 'Other',
   };
 
-  @override
-  Widget build(BuildContext context) {
-    if (rows.isEmpty) {
-      return Text(
-        'Tender breakdown will appear here after sales are recorded.',
-        style: TextStyle(color: colors.muted, fontSize: 13),
-      );
-    }
-
-    // The API already expands split tenders into their real components and
-    // classifies gateway cards by network (Visa / Mastercard). Merge by label
-    // again so a display kind can never appear twice.
+  /// The API already expands split tenders into their real components and
+  /// classifies gateway cards by network (Visa / Mastercard). Merge by label
+  /// again so a display kind can never appear twice, ordered by value.
+  static List<({String label, Color color, num value, int count})> bucketsFor(
+    List<Map<String, dynamic>> rows,
+  ) {
     final buckets =
         <String, ({String label, Color color, num value, int count})>{};
     for (final row in rows) {
@@ -697,9 +1073,19 @@ class _TenderMix extends StatelessWidget {
         count: (prev?.count ?? 0) + count,
       );
     }
+    return buckets.values.toList()..sort((a, b) => b.value.compareTo(a.value));
+  }
 
-    final ordered = buckets.values.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
+  @override
+  Widget build(BuildContext context) {
+    if (rows.isEmpty) {
+      return Text(
+        'Tender breakdown will appear here after sales are recorded.',
+        style: TextStyle(color: colors.muted, fontSize: 13),
+      );
+    }
+
+    final ordered = bucketsFor(rows);
     final total = ordered.fold<num>(0, (sum, bucket) => sum + bucket.value);
 
     final slices = <DonutSlice>[

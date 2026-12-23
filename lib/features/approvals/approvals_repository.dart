@@ -311,10 +311,18 @@ class ApprovalItem {
 /// remaining items are still real, but an empty list is *not* a confirmed
 /// all-clear and callers must say so instead of celebrating.
 class ApprovalsResult {
-  const ApprovalsResult({required this.items, this.incomplete = false});
+  const ApprovalsResult({
+    required this.items,
+    this.incomplete = false,
+    this.hasMore = false,
+  });
 
   final List<ApprovalItem> items;
   final bool incomplete;
+
+  /// True while at least one queue still has older pages on the server that
+  /// [ApprovalsFeed.loadMore] can fetch.
+  final bool hasMore;
 }
 
 class ApprovalsRepository {
@@ -322,52 +330,17 @@ class ApprovalsRepository {
 
   final ApiClient _api;
 
-  /// Pull every approval queue in parallel. A queue the signed-in role cannot
-  /// read (403/404) must not hide the others, so it degrades to an empty list;
-  /// a network or server failure marks the whole result incomplete instead.
-  Future<ApprovalsResult> loadPendingResult() async {
-    var incomplete = false;
+  /// Pull the first page of every approval queue in parallel. A queue the
+  /// signed-in role cannot read (403/404) must not hide the others, so it
+  /// degrades to an empty list; a network or server failure marks the whole
+  /// result incomplete instead.
+  Future<ApprovalsResult> loadPendingResult() => createFeed().loadFirst();
 
-    Future<List<ApprovalItem>> fetch(
-      String path,
-      Map<String, dynamic>? query,
-      ApprovalItem Function(Map<String, dynamic> row) map,
-    ) async {
-      try {
-        return await _fetch(path, query, map);
-      } on ApiException catch (e) {
-        if (e.isNetworkFailure || (e.statusCode ?? 0) >= 500) {
-          incomplete = true;
-        }
-        return const [];
-      } catch (_) {
-        incomplete = true;
-        return const [];
-      }
-    }
-
-    final queues = await Future.wait<List<ApprovalItem>>([
-      fetch('eod', const {'page': 1, 'limit': 50}, _mapEod),
-      fetch('refunds', const {'page': 1, 'limit': 50}, _mapRefund),
-      fetch('expenses', const {'page': 1, 'limit': 50}, _mapExpense),
-      fetch('suppliers/purchase-orders/store', const {
-        'page': 1,
-        'limit': 50,
-      }, _mapPurchaseOrder),
-      fetch('payment-authorizations', const {
-        'status': 'pending',
-      }, _mapAuthorization),
-      fetch('inventory/transfers', null, _mapTransfer),
-    ]);
-
-    final items = <ApprovalItem>[
-      for (final queue in queues)
-        for (final item in queue)
-          if (_awaitsDecision(item)) item,
-    ];
-    items.sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
-    return ApprovalsResult(items: items, incomplete: incomplete);
-  }
+  /// Opens a stateful pager over the six queues. [ApprovalsFeed.loadMore] asks
+  /// the API for the next page of every queue that still has one, appends any
+  /// newly waiting rows and re-sorts the merged list newest-first.
+  ApprovalsFeed createFeed({int queuePageSize = 50}) =>
+      ApprovalsFeed._(this, pageSize: queuePageSize);
 
   /// Convenience wrapper for callers that only need the rows.
   Future<List<ApprovalItem>> loadPending() async =>
@@ -495,22 +468,25 @@ class ApprovalsRepository {
     );
   }
 
-  Future<List<ApprovalItem>> _fetch(
-    String path,
-    Map<String, dynamic>? query,
-    ApprovalItem Function(Map<String, dynamic> row) map,
-  ) async {
-    final raw = await _api.get(path, query: query);
-    final rows = raw is List
-        ? raw
-        : raw is Map
-        ? (raw['data'] ?? raw['items'] ?? raw['results'] ?? const [])
-        : const [];
-    if (rows is! List) return const [];
-    return [
-      for (final row in rows)
-        if (row is Map) map(Map<String, dynamic>.from(row)),
-    ];
+  Future<_QueuePage> _fetchPagedQueue({
+    required String path,
+    required Map<String, dynamic>? baseQuery,
+    required ApprovalItem Function(Map<String, dynamic> row) map,
+    required int page,
+    required int limit,
+    required bool paginated,
+  }) async {
+    final query = <String, dynamic>{
+      ...?baseQuery,
+      if (paginated) 'page': page,
+      if (paginated) 'limit': limit,
+    };
+    final raw = await _api.get(path, query: query.isEmpty ? null : query);
+    final parsed = _parseQueuePage(raw, requestedPage: page, limit: limit);
+    return _QueuePage(
+      items: [for (final row in parsed.rows) map(row)],
+      exhausted: parsed.exhausted,
+    );
   }
 
   /// A row is waiting on us unless the API says it is already decided.
@@ -703,4 +679,253 @@ class ApprovalsRepository {
       if (units != null) '${units.toInt()} units',
     ].join(' · ');
   }
+}
+
+/// Normalises one queue response into rows plus whether another page exists.
+///
+/// Real endpoints return `{ data, meta: { page, limit, total, totalPages } }`;
+/// a bare list is accepted for older shapes and mocks, and treated as the only
+/// page because there is no cursor metadata to advance safely with.
+({List<Map<String, dynamic>> rows, bool exhausted}) _parseQueuePage(
+  dynamic raw, {
+  required int requestedPage,
+  required int limit,
+}) {
+  if (raw is List) {
+    return (
+      rows: [
+        for (final row in raw)
+          if (row is Map) Map<String, dynamic>.from(row),
+      ],
+      exhausted: true,
+    );
+  }
+  if (raw is! Map) {
+    return (rows: const <Map<String, dynamic>>[], exhausted: true);
+  }
+  final rowsRaw = raw['data'] ?? raw['items'] ?? raw['results'] ?? const [];
+  final rows = rowsRaw is List
+      ? [
+          for (final row in rowsRaw)
+            if (row is Map) Map<String, dynamic>.from(row),
+        ]
+      : <Map<String, dynamic>>[];
+  final meta = raw['meta'] is Map ? raw['meta'] as Map : raw;
+  final page = _toInt(meta['page']) ?? requestedPage;
+  final metaLimit = _toInt(meta['limit']) ?? limit;
+  final totalPages = _toInt(meta['totalPages']);
+  final total = _toInt(meta['total']);
+  final bool exhausted;
+  if (rows.isEmpty) {
+    exhausted = true;
+  } else if (totalPages != null) {
+    exhausted = page >= totalPages;
+  } else if (total != null) {
+    exhausted = page * metaLimit >= total;
+  } else {
+    exhausted = true;
+  }
+  return (rows: rows, exhausted: exhausted);
+}
+
+int? _toInt(dynamic value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value);
+  return null;
+}
+
+/// Incremental pager over the six approval queues.
+///
+/// There is no merged `/approvals` endpoint, so pagination happens per queue:
+/// [loadFirst] reads page 1 of every queue in parallel and [loadMore] advances
+/// only the queues that still have pages. Decided rows are dropped as each page
+/// arrives, and pages are scanned forward (bounded) until a waiting row turns
+/// up so an all-decided page cannot masquerade as an empty queue.
+class ApprovalsFeed {
+  ApprovalsFeed._(this._repo, {this.pageSize = 50});
+
+  final ApprovalsRepository _repo;
+  final int pageSize;
+
+  static const _maxPagesPerQueue = 5;
+
+  final List<_QueueCursor> _cursors = [];
+  final List<ApprovalItem> _items = [];
+  final Set<String> _seen = {};
+  bool _incomplete = false;
+  bool _initialized = false;
+  Future<ApprovalsResult>? _moreInFlight;
+
+  /// True while at least one queue still has older pages on the server.
+  bool get hasMore => _cursors.any((cursor) => !cursor.exhausted);
+
+  List<_QueueCursor> _buildCursors() => [
+    _QueueCursor(kind: ApprovalKind.eod, path: 'eod', map: _repo._mapEod),
+    _QueueCursor(
+      kind: ApprovalKind.refund,
+      path: 'refunds',
+      map: _repo._mapRefund,
+    ),
+    _QueueCursor(
+      kind: ApprovalKind.expense,
+      path: 'expenses',
+      map: _repo._mapExpense,
+    ),
+    _QueueCursor(
+      kind: ApprovalKind.purchaseOrder,
+      path: 'suppliers/purchase-orders/store',
+      map: _repo._mapPurchaseOrder,
+    ),
+    _QueueCursor(
+      kind: ApprovalKind.authorization,
+      path: 'payment-authorizations',
+      baseQuery: const {'status': 'pending'},
+      map: _repo._mapAuthorization,
+    ),
+    // Transfers has no page/limit parameters — one read returns the whole set.
+    _QueueCursor(
+      kind: ApprovalKind.transfer,
+      path: 'inventory/transfers',
+      map: _repo._mapTransfer,
+      paginated: false,
+    ),
+  ];
+
+  Future<ApprovalsResult> loadFirst() async {
+    _cursors
+      ..clear()
+      ..addAll(_buildCursors());
+    _items.clear();
+    _seen.clear();
+    _incomplete = false;
+    _initialized = true;
+
+    final outcomes = await Future.wait(
+      _cursors.map((cursor) => _drain(cursor)),
+    );
+    for (final outcome in outcomes) {
+      _merge(outcome);
+    }
+    _sort();
+    return _snapshot();
+  }
+
+  Future<ApprovalsResult> loadMore() {
+    if (!_initialized) return loadFirst();
+    final inFlight = _moreInFlight;
+    if (inFlight != null) return inFlight;
+    final run = _loadMoreOnce().whenComplete(() => _moreInFlight = null);
+    _moreInFlight = run;
+    return run;
+  }
+
+  Future<ApprovalsResult> _loadMoreOnce() async {
+    final active = _cursors.where((cursor) => !cursor.exhausted).toList();
+    if (active.isEmpty) return _snapshot();
+    final outcomes = await Future.wait(active.map((cursor) => _drain(cursor)));
+    for (final outcome in outcomes) {
+      _merge(outcome);
+    }
+    _sort();
+    return _snapshot();
+  }
+
+  Future<_DrainOutcome> _drain(_QueueCursor cursor) async {
+    final collected = <ApprovalItem>[];
+    final localSeen = <String>{};
+    var incomplete = false;
+    var pagesRead = 0;
+
+    while (!cursor.exhausted && pagesRead < _maxPagesPerQueue) {
+      pagesRead++;
+      final requestedPage = cursor.paginated ? cursor.nextPage : 1;
+      try {
+        final page = await _repo._fetchPagedQueue(
+          path: cursor.path,
+          baseQuery: cursor.baseQuery,
+          map: cursor.map,
+          page: requestedPage,
+          limit: pageSize,
+          paginated: cursor.paginated,
+        );
+        if (cursor.paginated) cursor.nextPage++;
+        cursor.exhausted = page.exhausted;
+        for (final item in page.items) {
+          if (!_repo._awaitsDecision(item)) continue;
+          final key = '${item.kind.name}:${item.id}';
+          if (_seen.contains(key) || !localSeen.add(key)) continue;
+          collected.add(item);
+        }
+        // Stop as soon as this drain produced a waiting row; otherwise move
+        // on to the next page (an all-decided page is not an empty queue).
+        if (collected.isNotEmpty) break;
+      } on ApiException catch (e) {
+        if (e.isNetworkFailure || (e.statusCode ?? 0) >= 500) {
+          incomplete = true;
+        }
+        cursor.exhausted = true;
+        break;
+      } catch (_) {
+        incomplete = true;
+        cursor.exhausted = true;
+        break;
+      }
+    }
+    return _DrainOutcome(items: collected, incomplete: incomplete);
+  }
+
+  void _merge(_DrainOutcome outcome) {
+    if (outcome.incomplete) _incomplete = true;
+    for (final item in outcome.items) {
+      final key = '${item.kind.name}:${item.id}';
+      if (_seen.add(key)) _items.add(item);
+    }
+  }
+
+  void _sort() {
+    _items.sort((a, b) {
+      final byDate = (b.createdAt ?? '').compareTo(a.createdAt ?? '');
+      if (byDate != 0) return byDate;
+      final byKind = a.kind.index.compareTo(b.kind.index);
+      if (byKind != 0) return byKind;
+      return a.id.compareTo(b.id);
+    });
+  }
+
+  ApprovalsResult _snapshot() => ApprovalsResult(
+    items: List<ApprovalItem>.unmodifiable(_items),
+    incomplete: _incomplete,
+    hasMore: hasMore,
+  );
+}
+
+class _QueueCursor {
+  _QueueCursor({
+    required this.kind,
+    required this.path,
+    required this.map,
+    this.baseQuery,
+    this.paginated = true,
+  });
+
+  final ApprovalKind kind;
+  final String path;
+  final Map<String, dynamic>? baseQuery;
+  final ApprovalItem Function(Map<String, dynamic> row) map;
+  final bool paginated;
+  int nextPage = 1;
+  bool exhausted = false;
+}
+
+class _QueuePage {
+  const _QueuePage({required this.items, required this.exhausted});
+  final List<ApprovalItem> items;
+  final bool exhausted;
+}
+
+class _DrainOutcome {
+  const _DrainOutcome({required this.items, required this.incomplete});
+  final List<ApprovalItem> items;
+  final bool incomplete;
 }

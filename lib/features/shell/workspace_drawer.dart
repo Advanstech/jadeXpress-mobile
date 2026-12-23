@@ -11,7 +11,7 @@ import '../finance/finance_workspace.dart';
 import '../management/management_workspace.dart';
 import '../payments/rail_status_page.dart';
 import '../profile/profile_page.dart';
-import '../reports/reports_page.dart';
+import '../reports/report_hub_page.dart';
 
 /// The drawer is a command board, not a menu of look-alike cards: one identity
 /// card that opens the profile, the three tabs of the daily loop as a single
@@ -43,9 +43,9 @@ class WorkspaceDrawer extends StatelessWidget {
       if (roleLevel >= 3)
         _Tool(
           icon: Icons.analytics_outlined,
-          label: 'Analytics',
-          hint: 'Revenue, top SKUs and the cashier leaderboard',
-          onTap: () => _push(context, ReportsPage(session: session)),
+          label: 'Reports',
+          hint: 'Report centre — export Excel & share',
+          onTap: () => _push(context, ReportHubPage(session: session)),
         ),
       _Tool(
         icon: Icons.inventory_2_outlined,

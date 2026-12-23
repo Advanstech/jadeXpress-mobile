@@ -82,7 +82,7 @@ void main() {
       'Overview',
       'Approvals',
       'Sales ledger',
-      'Analytics',
+      'Reports',
       'Inventory',
       'Suppliers',
       'Finance',
@@ -134,7 +134,7 @@ void main() {
   testWidgets('floor staff lose the management-only tiles', (tester) async {
     await pumpDrawer(tester, role: 'cashier');
 
-    expect(find.text('Analytics'), findsNothing);
+    expect(find.text('Reports'), findsNothing);
     expect(find.text('Audit log'), findsNothing);
     expect(find.text('Overview'), findsOneWidget);
     expect(find.text('Sales ledger'), findsOneWidget);

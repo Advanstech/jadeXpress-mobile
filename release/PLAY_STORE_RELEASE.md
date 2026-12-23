@@ -1,6 +1,6 @@
-# JadeXpress Manager — Android 1.0.0 Release Package
+# JadeXpress Manager — Android 1.0.4 Release Package
 
-**Status:** signed APK and Play Store AAB built and verified. The privacy policy is live at `https://jadexpressgh.com/mobile-privacy`, and the complete Play artwork set is ready: 512 × 512 icon, 1024 × 500 feature graphic and three 1080 × 1920 phone screenshots. Play Console submission remains pending owner review of the declarations and the upload itself.
+**Status:** signed APK and Play Store AAB built and verified on 2026-12-23, including paginated approval queues and the Report centre with colour-coded Excel/CSV export and sharing. The privacy policy is live at `https://jadexpressgh.com/mobile-privacy`, and the complete Play artwork set is ready: 512 × 512 icon, 1024 × 500 feature graphic and three 1080 × 1920 phone screenshots. Play Console submission remains pending owner review of the declarations and the upload itself.
 
 ## Release identity
 
@@ -8,8 +8,8 @@
 |---|---|
 | App name | JadeXpress Manager |
 | Package / application ID | `com.jadexpress.jadexpress_mobile` |
-| Version | `1.0.0` |
-| Version code | `1` |
+| Version | `1.0.4` |
+| Version code | `5` |
 | Minimum Android SDK | 24 — Android 7.0 |
 | Target / compile SDK | 36 — Android 16 |
 | Production API | `https://jadexpress-api-production.up.railway.app/api/v1` |
@@ -19,8 +19,8 @@
 
 | Artifact | Path | SHA-256 |
 |---|---|---|
-| Signed universal APK | `mobile/build/app/outputs/flutter-apk/app-release.apk` | `ef6816e51a3425a736ecd588818dc650f3d6ee5d432262dba7c79a4bd209ef7d` |
-| Signed Play Store AAB | `mobile/build/app/outputs/bundle/release/app-release.aab` | `3ec787ffb48ab87d82f992e25db4055b2ddfb36f82510804175f6d02a038ba4f` |
+| Signed universal APK | `mobile/build/app/outputs/flutter-apk/app-release.apk` | `1a20f18eea2f1444c61a6f348b221e805dca56396e9f34575dc522e7bbc0d7fe` |
+| Signed Play Store AAB | `mobile/build/app/outputs/bundle/release/app-release.aab` | `f7b5cd0d540aed63f64c677515ed497b47fe42f8f12177ae4fe69683491e3910` |
 | Play Store icon, 512 × 512 | `mobile/assets/branding/play-store-icon-512.png` | `bc76e4419305a6631f8f2f30a0307c65b717519b56d5bfec54b1c92730b78302` |
 
 The APK is suitable for direct installation and testing. The AAB is the artifact to upload to Google Play Console.
@@ -37,22 +37,21 @@ The APK is suitable for direct installation and testing. The AAB is the artifact
 
 **Back up both the keystore and its passwords now.** Store them in an encrypted offline backup and a password manager, not in source control or chat. If Play App Signing is enabled, this is the upload key and Google can help reset a lost upload key. Without Play App Signing, losing this key prevents future updates under the same package name.
 
-The keystore and `key.properties` are covered by `mobile/android/.gitignore` and have owner-only permissions. `mobile/` currently has no Git repository, so source control is not a backup.
+The keystore and `key.properties` are covered by `mobile/android/.gitignore` and have owner-only permissions. Source control is not a backup.
 
 ## Verification completed
 
+- `dart format --output=none --set-exit-if-changed` — changed Dart files formatted.
 - `flutter analyze` — no issues.
-- `flutter test` — all 13 tests passed, including numeric-string chart regression coverage.
-- `flutter build web --release` — completed successfully.
-- Storefront `pnpm build` — completed successfully and includes the static `/mobile-privacy` route.
-- Changed storefront files pass targeted ESLint and `tsc --noEmit`.
-- `apksigner verify --verbose --print-certs` — APK signature verified.
-- `aapt dump badging` — package, version, SDK levels, label and native ABIs verified.
+- `flutter test` — all 283 tests passed, including approvals pagination, report workbook/CSV and hub coverage.
+- `flutter build apk --release` and `flutter build appbundle --release` — completed successfully.
+- `apksigner verify --verbose --print-certs` — APK Signature Scheme v2 verified with the existing JadeXpress upload certificate.
+- `aapt dump badging` — package, version `1.0.4 (5)`, SDK levels, label and native ABIs verified.
 - `jarsigner -verify` — AAB JAR signature verified.
-- Production API string found in both release native snapshots; localhost and Android-emulator API strings absent.
-- Release manifest does not enable cleartext traffic.
+- Production Railway host found in the APK, the AAB's compressed native payload and the iOS release bundle; localhost and Android-emulator API strings are absent.
+- Release manifest does not enable cleartext traffic or debugging.
 - Adaptive Android 8+ launcher icon and legacy icons for older Android versions are packaged.
-- System, Light and Dark theme selection persists and applies at runtime.
+- iOS release compilation completed to `build/ios/iphoneos/Runner.app`; it is unsigned and is not a TestFlight/App Store IPA.
 
 ## Rebuild commands
 
