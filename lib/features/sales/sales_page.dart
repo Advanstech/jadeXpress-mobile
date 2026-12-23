@@ -177,10 +177,15 @@ class SalesPageState extends State<SalesPage> {
       _loading = true;
       _error = null;
     });
-    // The 7-day pulse above the ledger is decorative context — a dashboard
-    // outage must never blank the receipt list it sits above.
+    // The revenue strip above the ledger must answer the same question the
+    // list does: with a date filter on, it charts that window — not a fixed
+    // last-7-days slice that disagrees with the totals underneath it. "All
+    // time" keeps the 7-day pulse, since an unbounded chart is unreadable.
+    final sparkQuery = <String, dynamic>{
+      if (_period.isEmpty) 'days': 7 else ..._period.query,
+    };
     final pulse = widget.session.api
-        .get('dashboard/sparkline', query: {'days': 7})
+        .get('dashboard/sparkline', query: sparkQuery)
         .then<List<num>>(
           (raw) => raw is List
               ? raw

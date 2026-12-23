@@ -1101,32 +1101,62 @@ class StaffDetailSheet extends StatefulWidget {
 }
 
 class _StaffDetailSheetState extends State<StaffDetailSheet> {
-  List<Json> _activities = const [];
+  static const _pageSize = 20;
+
+  final List<Json> _activities = [];
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = false;
   String? _activityError;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _load(reset: true);
   }
 
-  Future<void> _load() async {
+  Future<void> _load({required bool reset}) async {
     final id = widget.row['id'];
     if (id == null) return;
-    try {
-      final raw = await widget.session.api.get('staff/$id/activities');
-      if (!mounted) return;
+    if (reset) {
       setState(() {
-        _activities = rowsFrom(raw);
+        _loading = true;
         _activityError = null;
+      });
+    } else {
+      setState(() {
+        _loadingMore = true;
+        _activityError = null;
+      });
+    }
+    final offset = reset ? 0 : _activities.length;
+    try {
+      final raw = await widget.session.api.get(
+        'staff/$id/activities',
+        query: {'limit': _pageSize, 'offset': offset},
+      );
+      if (!mounted) return;
+      final page = rowsFrom(raw);
+      setState(() {
+        if (reset) {
+          _activities
+            ..clear()
+            ..addAll(page);
+        } else {
+          _activities.addAll(page);
+        }
+        // A full page means there may be more behind it; a short page is the
+        // end of the staff member's history.
+        _hasMore = page.length >= _pageSize;
         _loading = false;
+        _loadingMore = false;
       });
     } on ApiException catch (e) {
       if (mounted) {
         setState(() {
           _activityError = e.message;
           _loading = false;
+          _loadingMore = false;
         });
       }
     } catch (_) {
@@ -1134,6 +1164,7 @@ class _StaffDetailSheetState extends State<StaffDetailSheet> {
         setState(() {
           _activityError = 'Could not load recent activity right now.';
           _loading = false;
+          _loadingMore = false;
         });
       }
     }
@@ -1192,7 +1223,7 @@ class _StaffDetailSheetState extends State<StaffDetailSheet> {
               ),
             ),
           )
-        else if (_activityError != null)
+        else if (_activityError != null && _activities.isEmpty)
           InlineWarning(
             title: 'Recent activity unavailable',
             message: _activityError!,
@@ -1205,12 +1236,104 @@ class _StaffDetailSheetState extends State<StaffDetailSheet> {
               style: TextStyle(color: colors.muted, fontSize: 14),
             ),
           )
-        else
-          for (final act in _activities.take(12)) _ActivityTile(act: act),
+        else ...[
+          for (final act in _activities) _ActivityTile(act: act),
+          if (_hasMore || _loadingMore || _activityError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: _ActivityLoadMore(
+                loading: _loadingMore,
+                error: _activityError,
+                hasMore: _hasMore,
+                onRetry: () => _load(reset: false),
+              ),
+            ),
+        ],
         sheetActions(context, onEdit: widget.onEdit, onDelete: widget.onDelete),
       ],
     );
   }
+}
+
+/// One line of "what actually happened" pulled from the audit payload —
+/// the API stores `oldData`/`newData` JSON per event, so a sale shows its
+/// total and receipt, a stock edit its quantity, a login its device context.
+String activitySummary(Json act) {
+  final action = '${act['action'] ?? act['type'] ?? ''}';
+  final entity = '${act['entityType'] ?? ''}';
+  final data = act['newData'] is Map
+      ? Map<String, dynamic>.from(act['newData'] as Map)
+      : act['new_data'] is Map
+      ? Map<String, dynamic>.from(act['new_data'] as Map)
+      : const <String, dynamic>{};
+
+  if (action == 'clock_in' || action == 'CLOCK_IN') {
+    final float = _pesewas(data['openingFloatPesewas'] ?? data['openingFloat']);
+    return float.isEmpty ? 'Started a shift' : 'Clocked in — float $float';
+  }
+  if (action == 'clock_out' || action == 'CLOCK_OUT') {
+    return 'Clocked out';
+  }
+
+  final facts = <String>[];
+
+  // Money first — the figure a manager actually looks for.
+  for (final key in const [
+    'totalPesewas',
+    'amountPesewas',
+    'totalAmountPesewas',
+    'unitPricePesewas',
+    'lineTotalPesewas',
+    'costPesewas',
+  ]) {
+    final v = _pesewas(data[key]);
+    if (v.isNotEmpty) {
+      facts.add(v);
+      break;
+    }
+  }
+
+  // Human-readable identifiers.
+  for (final key in const [
+    'receiptNumber',
+    'invoiceNumber',
+    'reference',
+    'reason',
+  ]) {
+    final v = '${data[key] ?? ''}'.trim();
+    if (v.isNotEmpty) {
+      facts.add(v);
+      break;
+    }
+  }
+
+  // Names and counts.
+  final name =
+      '${data['name'] ?? data['productName'] ?? data['firstName'] ?? ''}'
+          .trim();
+  if (name.isNotEmpty && facts.isEmpty) facts.add(name);
+  final qty = data['quantity'] ?? data['quantityOnHand'];
+  if (qty is num && facts.length < 2) facts.add('${qty.toInt()} units');
+
+  if (facts.isEmpty) {
+    // Fall back to entity context so the row still says something real.
+    if (entity.isNotEmpty) return '${entity.replaceAll('_', ' ')} event';
+    return '';
+  }
+  return facts.join(' · ');
+}
+
+String _pesewas(dynamic v) {
+  if (v is num) {
+    final cedis = v / 100;
+    final whole = cedis.truncate();
+    final cents = ((cedis - whole) * 100).round();
+    return cents == 0
+        ? 'GH₵${whole.toStringAsFixed(0)}'
+        : 'GH₵${whole.toStringAsFixed(0)}.${cents.toString().padLeft(2, '0')}';
+  }
+  final s = '$v'.trim();
+  return s.isEmpty ? '' : s;
 }
 
 class _ActivityTile extends StatelessWidget {
@@ -1220,10 +1343,17 @@ class _ActivityTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.jadeColors;
-    final action = '${act['action'] ?? act['type'] ?? 'activity'}'.replaceAll(
-      '_',
-      ' ',
-    );
+    final action = '${act['action'] ?? act['type'] ?? 'activity'}'
+        .replaceAll('_', ' ')
+        .toLowerCase();
+    final entityType = '${act['entityType'] ?? act['entity_type'] ?? ''}';
+    final summary = activitySummary(act);
+    final isAlert =
+        action.contains('void') ||
+        action.contains('reject') ||
+        action.contains('delete');
+    final accent = isAlert ? colors.danger : colors.primary;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
@@ -1231,19 +1361,120 @@ class _ActivityTile extends StatelessWidget {
         color: colors.surfaceAlt,
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Text(
-              action,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      action,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                      ),
+                    ),
+                    if (summary.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        summary,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors.muted,
+                          fontSize: 12.5,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                dateTimeLabel(act['createdAt'] ?? act['created_at']),
+                style: TextStyle(
+                  color: colors.muted,
+                  fontSize: 11.5,
+                  fontFeatures: JadeTheme.tabularFigures,
+                ),
+              ),
+            ],
+          ),
+          if (entityType.isNotEmpty) ...[
+            const SizedBox(height: 7),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 3,
+                ),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Text(
+                  entityType.replaceAll('_', ' '),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+              ),
             ),
-          ),
-          Text(
-            dateTimeLabel(act['createdAt'] ?? act['created_at']),
-            style: TextStyle(color: colors.muted, fontSize: 12),
-          ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+/// "Load more" affordance under the activity list — also doubles as the
+/// retry row when a later page fails, so one failed fetch never hides the
+/// events already on screen.
+class _ActivityLoadMore extends StatelessWidget {
+  const _ActivityLoadMore({
+    required this.loading,
+    required this.error,
+    required this.hasMore,
+    required this.onRetry,
+  });
+
+  final bool loading;
+  final String? error;
+  final bool hasMore;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    if (error != null && !hasMore) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: InlineWarning(title: 'Could not load more', message: error!),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Center(
+        child: TextButton.icon(
+          onPressed: loading ? null : onRetry,
+          icon: loading
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.expand_more_rounded, size: 18),
+          label: Text(
+            loading ? 'Loading…' : (error != null ? 'Retry' : 'Load older activity'),
+          ),
+        ),
       ),
     );
   }
