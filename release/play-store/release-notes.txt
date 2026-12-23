@@ -1,0 +1,9 @@
+First JadeXpress Manager release for Android.
+
+- Business overview with sales and stock-health visuals.
+- Approval queues for end-of-day, refunds, expenses, purchase orders and payment requests.
+- Inventory, supplier, team and expense management tools.
+- Finance and payment workspaces.
+- Authorized branch switching.
+- Secure staff authentication.
+- Persistent System, Light and Dark themes.

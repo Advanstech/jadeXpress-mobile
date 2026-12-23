@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- method: app-store for TestFlight + App Store Connect upload.
+       Change to "development" for sideload testing on registered devices. -->
+  <key>method</key>
+  <string>app-store</string>
+
+  <!-- Replace YOUR_TEAM_ID with your 10-character Apple Team ID.
+       Xcode shows it under Signing & Capabilities → Team, or at
+       developer.apple.com → Membership. -->
+  <key>teamID</key>
+  <string>5CF3U7TGD4</string>
+
+  <key>uploadBitcode</key>
+  <false/>
+
+  <key>uploadSymbols</key>
+  <true/>
+
+  <!-- Let Xcode automatically pick the right profile once the Team is set. -->
+  <key>signingStyle</key>
+  <string>automatic</string>
+
+  <key>destination</key>
+  <string>export</string>
+</dict>
+</plist>
