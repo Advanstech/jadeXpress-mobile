@@ -479,6 +479,20 @@ class _SupplierDetailSheetState extends State<SupplierDetailSheet> {
   String? _error;
   bool _partialFailure = false;
 
+  /// Server-side paging for the two lists the API paginates
+  /// (`purchase-orders`, `invoices`); products come back whole and expand
+  /// client-side instead.
+  static const _listPageSize = 15;
+  int _poPage = 1;
+  int _poTotalPages = 1;
+  int _poTotal = 0;
+  bool _poLoadingMore = false;
+  int _invPage = 1;
+  int _invTotalPages = 1;
+  int _invTotal = 0;
+  bool _invLoadingMore = false;
+  bool _productsExpanded = false;
+
   String get _id => '${widget.row['id']}';
 
   @override
@@ -503,14 +517,14 @@ class _SupplierDetailSheetState extends State<SupplierDetailSheet> {
       safe(
         widget.session.api.get(
           'suppliers/$_id/purchase-orders',
-          query: {'page': 1, 'limit': 50},
+          query: {'page': 1, 'limit': _listPageSize},
         ),
       ),
       safe(widget.session.api.get('suppliers/$_id/products')),
       safe(
         widget.session.api.get(
           'suppliers/$_id/invoices',
-          query: {'page': 1, 'limit': 50},
+          query: {'page': 1, 'limit': _listPageSize},
         ),
       ),
     ]);
@@ -528,14 +542,80 @@ class _SupplierDetailSheetState extends State<SupplierDetailSheet> {
       _pos = rowsFrom(results[1]);
       _products = rowsFrom(results[2]);
       _invoices = rowsFrom(results[3]);
+      _poPage = 1;
+      _poTotalPages = _meta(results[1])['totalPages'] ?? 1;
+      _poTotal = _meta(results[1])['total'] ?? 0;
+      _invPage = 1;
+      _invTotalPages = _meta(results[3])['totalPages'] ?? 1;
+      _invTotal = _meta(results[3])['total'] ?? 0;
+      _productsExpanded = false;
       _loading = false;
     });
   }
 
-  num get _outstanding => _pos.fold<num>(
-    0,
-    (sum, po) => sum + (pickAmount(po, const ['balancePesewas']) ?? 0),
-  );
+  /// `paginate()` wraps rows as `{data, meta:{page,totalPages,total}}`;
+  /// older/flat payloads just report a single page.
+  Map<String, int> _meta(dynamic raw) {
+    if (raw is Map && raw['meta'] is Map) {
+      final meta = Map<String, dynamic>.from(raw['meta'] as Map);
+      return {
+        'totalPages': (meta['totalPages'] as num?)?.toInt() ?? 1,
+        'total': (meta['total'] as num?)?.toInt() ?? 0,
+      };
+    }
+    return const {'totalPages': 1, 'total': 0};
+  }
+
+  Future<void> _loadMorePos() async {
+    if (_poLoadingMore || _poPage >= _poTotalPages) return;
+    setState(() => _poLoadingMore = true);
+    try {
+      final raw = await widget.session.api.get(
+        'suppliers/$_id/purchase-orders',
+        query: {'page': _poPage + 1, 'limit': _listPageSize},
+      );
+      if (!mounted) return;
+      setState(() {
+        _pos = [..._pos, ...rowsFrom(raw)];
+        _poPage += 1;
+        _poTotalPages = _meta(raw)['totalPages'] ?? _poTotalPages;
+        _poLoadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _poLoadingMore = false);
+    }
+  }
+
+  Future<void> _loadMoreInvoices() async {
+    if (_invLoadingMore || _invPage >= _invTotalPages) return;
+    setState(() => _invLoadingMore = true);
+    try {
+      final raw = await widget.session.api.get(
+        'suppliers/$_id/invoices',
+        query: {'page': _invPage + 1, 'limit': _listPageSize},
+      );
+      if (!mounted) return;
+      setState(() {
+        _invoices = [..._invoices, ...rowsFrom(raw)];
+        _invPage += 1;
+        _invTotalPages = _meta(raw)['totalPages'] ?? _invTotalPages;
+        _invLoadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _invLoadingMore = false);
+    }
+  }
+
+  num get _outstanding {
+    // The supplier detail carries the true all-PO balance; the loaded-page
+    // fold is only a fallback for payloads without it.
+    final server = pickAmount(_row, const ['outstandingPesewas']);
+    if (server != null) return server;
+    return _pos.fold<num>(
+      0,
+      (sum, po) => sum + (pickAmount(po, const ['balancePesewas']) ?? 0),
+    );
+  }
 
   bool get _canRaise => widget.session.staff?.canRaisePurchaseOrders == true;
 
@@ -687,7 +767,9 @@ class _SupplierDetailSheetState extends State<SupplierDetailSheet> {
           children: [
             HeroStat(
               label: 'Purchase orders',
-              value: _loading ? '…' : '${_pos.length}',
+              value: _loading
+                  ? '…'
+                  : (_poTotal > 0 ? '$_poTotal' : '${_pos.length}'),
               icon: Icons.receipt_long_outlined,
             ),
             const SizedBox(width: 10),
@@ -709,7 +791,9 @@ class _SupplierDetailSheetState extends State<SupplierDetailSheet> {
             const SizedBox(width: 10),
             HeroStat(
               label: 'Invoices',
-              value: _loading ? '…' : '${_invoices.length}',
+              value: _loading
+                  ? '…'
+                  : (_invTotal > 0 ? '$_invTotal' : '${_invoices.length}'),
               icon: Icons.description_outlined,
             ),
           ],
@@ -739,12 +823,34 @@ class _SupplierDetailSheetState extends State<SupplierDetailSheet> {
           const _SheetLoader()
         else if (_products.isEmpty)
           const EmptyHint('No products are linked to this supplier yet.')
-        else
-          for (final product in _products.take(30))
+        else ...[
+          for (final product in _productsExpanded
+              ? _products
+              : _products.take(12))
             _SupplierProductTile(
               product: product,
               onTap: () => _openProduct(product),
             ),
+          if (_products.length > 12)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: TextButton.icon(
+                onPressed: () =>
+                    setState(() => _productsExpanded = !_productsExpanded),
+                icon: Icon(
+                  _productsExpanded
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                  size: 18,
+                ),
+                label: Text(
+                  _productsExpanded
+                      ? 'Show less'
+                      : 'Show all ${_products.length} products',
+                ),
+              ),
+            ),
+        ],
         SectionLabel(
           'PURCHASE ORDERS',
           trailing: _canRaise
@@ -763,16 +869,23 @@ class _SupplierDetailSheetState extends State<SupplierDetailSheet> {
           const _SheetLoader()
         else if (_pos.isEmpty)
           const EmptyHint('No purchase orders with this supplier yet.')
-        else
-          for (final po in _pos.take(15))
+        else ...[
+          for (final po in _pos)
             _SupplierPoTile(po: po, onTap: () => _openPurchaseOrder(po)),
+          if (_poPage < _poTotalPages)
+            _ListLoadMore(
+              loading: _poLoadingMore,
+              label: 'Show older purchase orders',
+              onPressed: _loadMorePos,
+            ),
+        ],
         SectionLabel('INVOICES'),
         if (_loading)
           const _SheetLoader()
         else if (_invoices.isEmpty)
           const EmptyHint('No supplier invoices recorded yet.')
-        else
-          for (final invoice in _invoices.take(15))
+        else ...[
+          for (final invoice in _invoices)
             _SupplierInvoiceTile(
               invoice: invoice,
               onDelete:
@@ -781,6 +894,13 @@ class _SupplierDetailSheetState extends State<SupplierDetailSheet> {
                   ? () => _deleteInvoice(invoice)
                   : null,
             ),
+          if (_invPage < _invTotalPages)
+            _ListLoadMore(
+              loading: _invLoadingMore,
+              label: 'Show older invoices',
+              onPressed: _loadMoreInvoices,
+            ),
+        ],
         if ('${row['notes'] ?? ''}'.trim().isNotEmpty) ...[
           const SectionLabel('NOTES'),
           Text(
@@ -821,6 +941,40 @@ class _SheetLoader extends StatelessWidget {
           width: 20,
           height: 20,
           child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact "load the next page" row used under paged lists inside detail
+/// sheets (supplier purchase orders, invoices, …).
+class _ListLoadMore extends StatelessWidget {
+  const _ListLoadMore({
+    required this.loading,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final bool loading;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 6),
+      child: Center(
+        child: TextButton.icon(
+          onPressed: loading ? null : onPressed,
+          icon: loading
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.expand_more_rounded, size: 18),
+          label: Text(loading ? 'Loading…' : label),
         ),
       ),
     );
