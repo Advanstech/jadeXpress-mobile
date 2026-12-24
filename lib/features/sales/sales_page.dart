@@ -295,8 +295,7 @@ class SalesPageState extends State<SalesPage> {
           PageIntro(
             eyebrow: 'TRADING ACTIVITY',
             title: 'Sales',
-            subtitle:
-                'Receipts and tender activity at ${widget.session.activeStoreName ?? 'your branch'}.',
+            subtitle: 'Receipts and tender activities.',
             trailing: const JadeIconBox(Icons.receipt_long_outlined, size: 44),
           ),
           const SizedBox(height: 18),
